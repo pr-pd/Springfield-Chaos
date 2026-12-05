@@ -1,0 +1,275 @@
+/* =========================================================
+   Springfield Chaos - stile cartoon satirico
+   Linee nere marcate, colori saturi, mobile-first
+   ========================================================= */
+
+:root {
+  --ink: #111;
+  --yellow: #ffd90f;
+  --pink: #ff7fc0;
+  --blue: #2f7bff;
+  --red: #ff4b3a;
+  --green: #4fd23a;
+  --sky: #5ec8ff;
+  --font: "Comic Sans MS", "Chalkboard SE", "Comic Neue", "Marker Felt", cursive, sans-serif;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  margin: 0; height: 100%;
+  font-family: var(--font);
+  color: var(--ink);
+  background: var(--sky);
+  overscroll-behavior: none;       /* niente pull-to-refresh durante la gara */
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Cielo con nuvolette */
+body {
+  background:
+    radial-gradient(ellipse 120px 40px at 15% 18%, #fff 60%, transparent 62%),
+    radial-gradient(ellipse 160px 50px at 80% 10%, #fff 60%, transparent 62%),
+    radial-gradient(ellipse 110px 36px at 65% 80%, #fff 60%, transparent 62%),
+    var(--sky);
+}
+
+#app { height: 100%; }
+.screen { display: none; min-height: 100%; }
+.screen.active { display: block; }
+.hidden { display: none !important; }
+
+/* Mostra/nascondi in base al tipo di dispositivo */
+.touch-only { display: none; }
+@media (pointer: coarse) {
+  .desk-only { display: none !important; }
+  .touch-only { display: block; }
+}
+
+/* ---------- Pannelli e testi ---------- */
+.panel {
+  background: #fff;
+  border: 5px solid var(--ink);
+  border-radius: 22px;
+  box-shadow: 0 8px 0 var(--ink);
+  padding: 18px;
+}
+.panel.mini { padding: 10px 12px; font-size: 13px; box-shadow: 0 5px 0 var(--ink); border-width: 4px; }
+.panel.mini ul { margin: 6px 0 0; padding-left: 16px; }
+
+.logo {
+  margin: 0 0 4px; text-align: center; line-height: .95;
+  font-size: clamp(34px, 9vw, 56px); letter-spacing: 1px;
+  color: var(--yellow);
+  -webkit-text-stroke: 3px var(--ink);
+  paint-order: stroke fill;
+  text-shadow: 0 5px 0 var(--ink);
+}
+.logo span { display: block; color: var(--pink); }
+.title {
+  margin: 0 0 10px; text-align: center; font-size: 30px;
+  color: var(--yellow); -webkit-text-stroke: 2px var(--ink); paint-order: stroke fill;
+  text-shadow: 0 3px 0 var(--ink);
+}
+.tagline { text-align: center; margin: 4px 0 14px; font-size: 14px; font-weight: bold; }
+.hint { text-align: center; font-size: 12px; margin: 10px 0 0; opacity: .8; }
+.msg { min-height: 20px; margin: 8px 0 0; text-align: center; font-weight: bold; color: #c3170a; }
+.msg.ok { color: #0a7a1d; }
+
+/* ---------- Menu ---------- */
+.menu-panel, .lobby-panel {
+  width: min(480px, 100% - 24px);
+  margin: calc(14px + var(--safe-t)) auto calc(24px + var(--safe-b));
+}
+.field { display: block; font-weight: bold; margin: 10px 0 6px; font-size: 15px; }
+
+input[type=text] {
+  width: 100%; font: inherit; font-size: 18px; padding: 10px 12px;
+  border: 4px solid var(--ink); border-radius: 14px; background: #fffbe0;
+  -webkit-user-select: text; user-select: text;
+}
+#join-code { text-transform: uppercase; text-align: center; letter-spacing: 4px; font-weight: bold; }
+
+/* Selettore auto */
+.car-picker { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.car-card {
+  background: #e9f7ff; border: 4px solid var(--ink); border-radius: 14px;
+  padding: 6px 2px 4px; text-align: center; font: inherit; font-size: 11px; font-weight: bold;
+  cursor: pointer; line-height: 1.1;
+}
+.car-card canvas { width: 100%; height: auto; max-width: 70px; display: block; margin: 0 auto 2px; }
+.car-card.sel { background: var(--yellow); transform: translateY(-3px); box-shadow: 0 5px 0 var(--ink); }
+
+/* ---------- Bottoni ---------- */
+.btn {
+  font: inherit; font-weight: bold; font-size: 19px; color: var(--ink);
+  border: 4px solid var(--ink); border-radius: 16px; padding: 12px 18px;
+  box-shadow: 0 6px 0 var(--ink); cursor: pointer; min-height: 52px;
+  touch-action: manipulation;
+}
+.btn:active { transform: translateY(5px); box-shadow: 0 1px 0 var(--ink); }
+.btn:disabled { opacity: .5; }
+.btn-yellow { background: var(--yellow); }
+.btn-blue   { background: #8cc0ff; }
+.btn-red    { background: #ff8d80; }
+.btn-small  { font-size: 15px; padding: 8px 12px; min-height: 44px; }
+
+.menu-actions { display: grid; gap: 14px; margin-top: 16px; }
+.join-row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; }
+
+/* ---------- Lobby ---------- */
+.room-box { text-align: center; background: #fff3a8; border: 4px dashed var(--ink); border-radius: 16px; padding: 10px; }
+.room-label { font-size: 13px; font-weight: bold; }
+.room-code { font-size: 44px; font-weight: bold; letter-spacing: 8px; margin: 2px 0 8px; padding-left: 8px; }
+
+.lobby-players { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin: 14px 0 6px; }
+.pcard {
+  position: relative; display: flex; align-items: center; gap: 8px;
+  background: #e9f7ff; border: 4px solid var(--ink); border-radius: 14px; padding: 6px 8px;
+  min-height: 70px;
+}
+.pcard canvas { width: 36px; height: 50px; flex: none; }
+.pcard .pname { font-weight: bold; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pcard .ptag { font-size: 11px; background: var(--yellow); border: 2px solid var(--ink); border-radius: 8px; padding: 0 5px; margin-left: 4px; }
+.pcard.me { background: #fff3a8; }
+
+/* Fumetto nella lobby */
+.pbubble {
+  position: absolute; left: 50%; bottom: calc(100% - 6px); transform: translateX(-50%);
+  background: #fff; border: 3px solid var(--ink); border-radius: 14px; padding: 4px 8px;
+  font-size: 12px; font-weight: bold; text-align: center; width: max-content; max-width: 170px;
+  z-index: 5; animation: pop .25s ease-out;
+}
+.pbubble::after {
+  content: ""; position: absolute; left: 50%; top: 100%; margin-left: -7px;
+  border: 7px solid transparent; border-top-color: var(--ink);
+}
+@keyframes pop { from { transform: translateX(-50%) scale(.3); } to { transform: translateX(-50%) scale(1); } }
+
+.lobby-actions { display: flex; gap: 10px; justify-content: center; margin: 10px 0; flex-wrap: wrap; }
+.chat-title { text-align: center; font-weight: bold; margin: 8px 0 6px; }
+
+/* ---------- Chat rapida (6 pulsanti) ---------- */
+.chat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.chat-grid.col { grid-template-columns: 1fr; margin-top: 8px; }
+.qbtn {
+  font: inherit; font-size: 13px; font-weight: bold; color: var(--ink);
+  background: #fff; border: 3px solid var(--ink); border-radius: 12px; padding: 8px 6px;
+  box-shadow: 0 4px 0 var(--ink); cursor: pointer; min-height: 46px; text-align: left;
+  display: flex; align-items: center; gap: 6px; touch-action: manipulation;
+}
+.qbtn:active { transform: translateY(3px); box-shadow: 0 1px 0 var(--ink); }
+.qbtn b {
+  flex: none; width: 22px; height: 22px; line-height: 17px; text-align: center;
+  background: var(--yellow); border: 2px solid var(--ink); border-radius: 50%; font-size: 12px;
+}
+
+/* ---------- Gara ---------- */
+#screen-game.active { position: fixed; inset: 0; min-height: 0; overflow: hidden; touch-action: none; }
+#game-wrap {
+  height: 100%; display: flex; justify-content: center; align-items: center; gap: 14px;
+  padding: 8px;
+}
+.side { width: 190px; flex: none; }
+
+#stage {
+  position: relative; height: 100%; max-height: 100%;
+  aspect-ratio: 480 / 800; max-width: 100%;
+  border: 5px solid var(--ink); border-radius: 18px; overflow: hidden;
+  box-shadow: 0 8px 0 var(--ink); background: #444;
+  touch-action: none;
+}
+#game { width: 100%; height: 100%; display: block; touch-action: none; }
+
+#topbtns { position: absolute; top: 6px; right: 6px; display: flex; flex-direction: column; gap: 6px; z-index: 4; }
+.round {
+  width: 38px; height: 38px; border-radius: 50%; border: 3px solid var(--ink); background: #fff;
+  font-size: 17px; box-shadow: 0 3px 0 var(--ink); padding: 0; cursor: pointer;
+}
+
+/* Controlli touch: visibili solo su dispositivi touch */
+#touch { display: none; position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; pointer-events: none;
+  padding: 0 calc(8px + var(--safe-r)) calc(8px + var(--safe-b)) calc(8px + var(--safe-l));
+  justify-content: space-between; align-items: flex-end; }
+@media (pointer: coarse) { #touch { display: flex; } }
+body.force-touch #touch { display: flex; }
+
+.tb {
+  pointer-events: auto; touch-action: none; font: inherit; color: var(--ink);
+  background: rgba(255,255,255,.5); border: 4px solid var(--ink); border-radius: 18px;
+  font-size: 24px; font-weight: bold; box-shadow: 0 4px 0 var(--ink);
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  -webkit-user-select: none; user-select: none; padding: 0;
+}
+.tb.on, .tb:active { background: var(--yellow); transform: translateY(3px); box-shadow: 0 1px 0 var(--ink); }
+.tb span { font-size: 9px; line-height: 1; margin-top: 1px; }
+
+/* Croce direzionale (pollice sinistro) */
+#dpad { display: grid; grid-template-columns: repeat(3, 58px); grid-template-rows: repeat(3, 58px); gap: 4px; }
+#dpad .up { grid-column: 2; grid-row: 1; }
+#dpad .left { grid-column: 1; grid-row: 2; }
+#dpad .right { grid-column: 3; grid-row: 2; }
+#dpad .down { grid-column: 2; grid-row: 3; }
+
+/* Azioni (pollice destro) */
+#actions { display: grid; grid-template-columns: 58px 58px 88px; grid-template-rows: 44px 58px 58px; gap: 6px; align-items: stretch; }
+#actions .act { width: 100%; height: 100%; }
+#tb-chat { grid-column: 1; grid-row: 1; }
+#tb-honk { grid-column: 2; grid-row: 1; }
+#tb-item { grid-column: 1 / span 2; grid-row: 2 / span 2; font-size: 30px; }
+#tb-turbo { grid-column: 3; grid-row: 1 / span 3; font-size: 34px; background: rgba(255,170,60,.85); }
+#tb-turbo.on { background: #ff5b1f; }
+.tb.small { font-size: 20px; border-radius: 14px; }
+
+/* Chat rapida come pannello sul canvas */
+.chat-overlay {
+  position: absolute; left: 8px; right: 8px; bottom: 210px; z-index: 6;
+  background: rgba(255,255,255,.95); border: 4px solid var(--ink); border-radius: 16px; padding: 8px;
+  box-shadow: 0 5px 0 var(--ink);
+}
+
+/* Risultati */
+.results { position: absolute; inset: 0; z-index: 10; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; padding: 12px; }
+.results-panel { width: 100%; max-height: 100%; overflow: auto; }
+#results-list { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 6px; }
+#results-list li {
+  display: grid; grid-template-columns: 34px 1fr auto; gap: 8px; align-items: center;
+  background: #e9f7ff; border: 3px solid var(--ink); border-radius: 12px; padding: 6px 8px; font-weight: bold;
+}
+#results-list li:first-child { background: var(--yellow); }
+#results-list li .pos { font-size: 22px; text-align: center; }
+#results-list li small { display: block; font-weight: normal; font-size: 11px; }
+#results-list li.me { outline: 4px solid var(--pink); }
+
+#rotate-hint {
+  position: fixed; left: 0; right: 0; top: 0; z-index: 20; text-align: center; font-size: 13px; font-weight: bold;
+  background: var(--yellow); border-bottom: 3px solid var(--ink); padding: calc(4px + var(--safe-t)) 8px 4px;
+}
+
+/* ---------- Telefono in orizzontale: canvas a tutta altezza, controlli ai lati ---------- */
+@media (pointer: coarse) and (orientation: landscape) {
+  #game-wrap { padding: 0; }
+  #stage { border-width: 3px; border-radius: 0; box-shadow: none; }
+  #touch { position: fixed; padding-bottom: calc(6px + var(--safe-b)); }
+  #dpad { grid-template-columns: repeat(3, 50px); grid-template-rows: repeat(3, 50px); }
+  #actions { grid-template-columns: 50px 50px 76px; grid-template-rows: 38px 50px 50px; }
+  .chat-overlay { position: fixed; left: 50%; transform: translateX(-50%); bottom: 8px; width: min(420px, 60vw); }
+}
+
+/* Schermi piccoli */
+@media (max-width: 380px) {
+  .logo { font-size: 32px; }
+  .btn { font-size: 17px; padding: 10px 12px; }
+  #dpad { grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 52px); }
+  #actions { grid-template-columns: 52px 52px 78px; grid-template-rows: 40px 52px 52px; }
+}
+@media (max-width: 640px) {
+  .lobby-players { grid-template-columns: 1fr 1fr; }
+  #game-wrap { padding: 0; }
+  #stage { border-width: 3px; border-radius: 0; box-shadow: none; }
+}
