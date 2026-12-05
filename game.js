@@ -143,10 +143,33 @@ const Sound = (() => {
     init,
     setMuted(m) { muted = m; if (master) master.gain.value = m ? 0 : 0.5; if (m) this.siren(0); },
     isMuted: () => muted,
-    /* Clacson: due note stonate */
+    /* "D'oh!": grugnito vocale sintetizzato (sostituisce il clacson).
+       Sorgente a dente di sega con tono che scende (voce) filtrata da due
+       formanti che simulano la vocale "o", più un colpetto di rumore iniziale
+       per la consonante "d". Ritocca i numeri qui sotto per cambiarne il timbro. */
     honk(vol = 0.18) {
-      tone({ type: 'square', f0: 311, dur: 0.32, vol });
-      tone({ type: 'square', f0: 392, dur: 0.32, vol: vol * 0.9 });
+      if (!ctx || muted) return;
+      const t0 = ctx.currentTime, dur = 0.55;
+      const env = ctx.createGain();                                   // inviluppo di volume
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.exponentialRampToValueAtTime(vol * 2.2, t0 + 0.04);
+      env.gain.setValueAtTime(vol * 2.2, t0 + 0.22);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      env.connect(master);
+      for (const detune of [0, 7]) {                                  // due voci leggermente scordate = timbro più "ruvido"
+        const src = ctx.createOscillator(); src.type = 'sawtooth';
+        src.frequency.setValueAtTime(155 + detune, t0);               // "D'o-" acuto...
+        src.frequency.exponentialRampToValueAtTime(82 + detune, t0 + dur); // "-oh" che cala
+        // formanti della "o": F1 e F2 che si abbassano un po' (la bocca si chiude)
+        for (const [f0, f1, q, gain] of [[560, 420, 5, 2.4], [980, 780, 6, 1.6]]) {
+          const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = q;
+          bp.frequency.setValueAtTime(f0, t0); bp.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+          const g = ctx.createGain(); g.gain.value = gain * 0.5;
+          src.connect(bp); bp.connect(g); g.connect(env);
+        }
+        src.start(t0); src.stop(t0 + dur + 0.05);
+      }
+      noise({ dur: 0.05, vol: vol * 1.4, f0: 900, f1: 300 });         // la "d" iniziale
     },
     /* Fumetto: "pop" comico */
     pop() {
@@ -859,7 +882,7 @@ function useItem() {
 function honk() {
   const p = me(); if (!p || !p.alive) return;
   Sound.honk(); netEmit({ t: 'ev', k: 'honk' });
-  floatText(p.x, p.y - 56, 'PRRR!', '#ffd90f', 18);
+  floatText(p.x, p.y - 56, "D'OH!", '#ffd90f', 20);
 }
 
 /* Aggiornamento di fisica e collisioni del mio giocatore */
