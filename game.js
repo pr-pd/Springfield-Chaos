@@ -31,6 +31,26 @@ const INK = '#111';
 const PEER_PREFIX = 'springfield-chaos-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // niente 0/O/1/I
 const MAX_PLAYERS = 8;
+
+/* Server ICE per WebRTC. I server STUN gratuiti bastano per la maggior parte delle
+   reti domestiche. Se due giocatori non riescono a collegarsi (Wi-Fi diversi, dati
+   mobili, reti aziendali) serve un server TURN che faccia da ponte: crea un account
+   gratuito su https://www.metered.ca/tools/openrelay/ (20 GB/mese gratis) e incolla
+   qui sotto i dati che ti fornisce, ad esempio:
+     { urls: 'turn:standard.relay.metered.ca:80',  username: 'TUO_USER', credential: 'TUA_PASSWORD' },
+     { urls: 'turn:standard.relay.metered.ca:443', username: 'TUO_USER', credential: 'TUA_PASSWORD' },
+     { urls: 'turns:standard.relay.metered.ca:443?transport=tcp', username: 'TUO_USER', credential: 'TUA_PASSWORD' }
+   Attenzione: in una repo pubblica queste credenziali sono visibili a chiunque. */
+const TURN_SERVERS = [
+  // { urls: 'turn:standard.relay.metered.ca:80', username: '...', credential: '...' },
+];
+const ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:global.stun.twilio.com:3478' }
+].concat(TURN_SERVERS);
+const peerOptions = () => ({ debug: 0, config: { iceServers: ICE_SERVERS } });
 const FONT = '"Comic Sans MS","Chalkboard SE","Comic Neue","Marker Felt",cursive,sans-serif';
 
 /* Frasi della chat rapida (testo completo + etichetta breve per i pulsanti) */
@@ -502,7 +522,7 @@ function createRoom(attempt = 0) {
   if (typeof Peer === 'undefined') { setMsg('menu-msg', 'Libreria PeerJS non caricata: controlla la connessione.'); return; }
   setMsg('menu-msg', 'Creo la stanza…', true); setMenuBusy(true);
   const code = genCode();
-  const peer = new Peer(PEER_PREFIX + code, { debug: 0 });
+  const peer = new Peer(PEER_PREFIX + code, peerOptions());
   Net.peer = peer;
   peer.on('open', id => {
     S.isHost = true; S.myId = id; S.hostId = id; S.roomCode = code;
@@ -523,28 +543,39 @@ function createRoom(attempt = 0) {
   });
 }
 
-/* ---- Entra in stanza (client) ---- */
+/* ---- Entra in stanza (client) ----
+   Tre fasi, così l'errore dice davvero cosa non va:
+   1) 'signal'  = raggiungo il server di collegamento PeerJS
+   2) 'conn'    = apro la connessione diretta con l'host (qui falliscono le reti restrittive)
+   3) 'welcome' = l'host mi risponde e mi accetta nella lobby */
 function joinRoom(code) {
   if (typeof Peer === 'undefined') { setMsg('menu-msg', 'Libreria PeerJS non caricata: controlla la connessione.'); return; }
   code = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (code.length !== 5) { setMsg('menu-msg', 'Il codice ha 5 caratteri.'); return; }
-  setMsg('menu-msg', 'Mi collego alla stanza…', true); setMenuBusy(true);
-  const peer = new Peer({ debug: 0 });
+  setMsg('menu-msg', 'Contatto il server di collegamento…', true); setMenuBusy(true);
+  const peer = new Peer(peerOptions());
   Net.peer = peer;
-  const fail = text => { setMenuBusy(false); setMsg('menu-msg', text); netCleanup(); };
-  Net.timer = setTimeout(() => fail('Nessuna risposta dalla stanza. Controlla il codice.'), 12000);
+  let stage = 'signal';
+  const fail = text => { setMenuBusy(false); netCleanup(); setMsg('menu-msg', text); };
+  const timeoutText = () => ({
+    signal: 'Non riesco a raggiungere il server di collegamento (PeerJS). Controlla internet, VPN o ad-blocker e riprova.',
+    conn: 'Stanza trovata, ma non riesco a collegarmi all\'host: la rete blocca le connessioni dirette (Wi-Fi diversi, dati mobili, VPN). Provate sullo stesso Wi-Fi.',
+    welcome: 'Collegato, ma l\'host non risponde. Chiedi all\'host di tenere aperta la pagina.'
+  }[stage]);
+  Net.timer = setTimeout(() => fail(timeoutText()), 20000);
   peer.on('open', id => {
+    stage = 'conn'; setMsg('menu-msg', 'Cerco la stanza ' + code + '…', true);
     S.myId = id; S.isHost = false; S.hostId = PEER_PREFIX + code; S.roomCode = code;
     const conn = peer.connect(S.hostId, { reliable: true, serialization: 'json' });
     Net.hostConn = conn;
-    conn.on('open', () => conn.send({ t: 'join', nick: S.nick, car: S.car }));
+    conn.on('open', () => { stage = 'welcome'; setMsg('menu-msg', 'Entro nella stanza…', true); conn.send({ t: 'join', nick: S.nick, car: S.car }); });
     conn.on('data', msg => clientReceive(msg));
     conn.on('close', () => { if (S.screen !== 'menu') { toMenu('La stanza è stata chiusa dall\'host.'); } });
-    conn.on('error', () => fail('Errore di connessione.'));
+    conn.on('error', () => fail('Errore di connessione con l\'host. Riprova.'));
   });
   peer.on('error', err => {
-    if (err.type === 'peer-unavailable') fail('Stanza non trovata. Controlla il codice.');
-    else if (S.screen === 'menu') fail('Errore di rete (' + err.type + ').');
+    if (err.type === 'peer-unavailable') fail('Stanza non trovata: controlla il codice e che l\'host abbia ancora la pagina aperta.');
+    else if (S.screen === 'menu') fail('Errore di rete (' + err.type + '). ' + timeoutText());
   });
   peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) { /* ignora */ } });
 }
@@ -668,6 +699,7 @@ function toMenu(msg) {
 }
 function enterLobby() {
   showScreen('lobby'); $('room-code').textContent = S.roomCode;
+  keepAwake();
   $('btn-start').classList.toggle('hidden', !S.isHost);
   setMsg('lobby-msg', S.isHost ? 'Condividi il codice con gli amici, poi avvia la gara!' : 'Aspetta che l\'host avvii la gara…', true);
   renderLobby();
