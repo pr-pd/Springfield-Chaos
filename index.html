@@ -39,16 +39,9 @@
       <p id="menu-msg" class="msg" role="status"></p>
       <details class="netbox">
         <summary>Problemi di connessione?</summary>
-        <p class="small">Questo test controlla se il server di collegamento e la tua rete permettono di giocare online.</p>
+        <p class="small">Questo test controlla se la tua rete riesce a raggiungere i server che fanno incontrare i giocatori.</p>
         <button id="btn-diag" class="btn btn-small btn-blue" type="button">🔎 Testa la connessione</button>
         <ul id="diag-out" class="diag"></ul>
-        <hr>
-        <p class="small"><b>Server TURN (facoltativo)</b>: serve quando ci si collega da reti diverse (es. dati mobili) e il collegamento diretto è bloccato. Crea un account gratuito su <b>metered.ca</b> (20 GB/mese gratis), copia username e password del progetto TURN e incollali qui. Lo devono fare entrambi i giocatori. I dati restano solo nel tuo browser.</p>
-        <input id="turn-user" type="text" placeholder="Username TURN" autocomplete="off" spellcheck="false">
-        <input id="turn-pass" type="text" placeholder="Password TURN" autocomplete="off" spellcheck="false">
-        <input id="turn-host" type="text" placeholder="Server (vuoto = standard.relay.metered.ca)" autocomplete="off" spellcheck="false">
-        <button id="btn-turn-save" class="btn btn-small btn-yellow" type="button">Salva TURN</button>
-        <p id="turn-msg" class="msg"></p>
       </details>
       <p class="hint desk-only">Frecce/WASD muovi · Spazio turbo · E/Invio oggetto · 1-6 frasi · H D'oh!</p>
       <p class="hint touch-only">Trascina il dito sullo schermo per guidare, oppure usa la croce direzionale.</p>
@@ -147,8 +140,8 @@
 
 </main>
 
-<!-- PeerJS via CDN: nessun server proprietario necessario -->
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<!-- Libreria MQTT via CDN: i messaggi passano da broker pubblici, nessun server nostro -->
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.17.0/dist/mqtt.min.js"></script>
 <script src="game.js"></script>
 </body>
 </html>

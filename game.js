@@ -1,6 +1,6 @@
 /* =========================================================================
    SPRINGFIELD CHAOS - game.js
-   Multiplayer online (PeerJS, topologia a stella: l'host fa da hub) di corse
+   Multiplayer online (relay MQTT su broker pubblici, senza server nostri) di corse
    e inseguimento cittadino a scorrimento verticale.
 
    Indice:
@@ -8,7 +8,7 @@
      2. Audio (Web Audio API, tutto sintetizzato)
      3. Disegno (auto, oggetti, scenari) in stile cartoon
      4. Stato globale
-     5. Rete (PeerJS)
+     5. Rete (MQTT)
      6. Interfaccia (menu, lobby, chat rapida, risultati)
      7. Mondo di gioco (generazione deterministica dalla seed)
      8. Gameplay (fisica, collisioni, oggetti, polizia)
@@ -32,46 +32,6 @@ const PEER_PREFIX = 'springfield-chaos-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // niente 0/O/1/I
 const MAX_PLAYERS = 8;
 
-/* ===== CONFIGURAZIONE RETE (da compilare per giocare da reti diverse) =====
-   Per giocare con amici in posti diversi (casa, dati mobili, ufficio...) serve un
-   server TURN: un "ponte" che fa passare i dati quando il collegamento diretto è
-   bloccato. Il servizio gratuito di Metered offre 20 GB/mese, abbondanti per questo gioco.
-     1) Crea un account gratuito su https://www.metered.ca/ e un progetto TURN.
-     2) Nella dashboard cerca "username" e "credential" (password) e il nome del server.
-     3) Scrivili qui sotto: da quel momento TUTTI i giocatori li usano in automatico.
-   Nota: in una repo pubblica questi dati sono visibili a chiunque; se qualcuno ne abusa
-   basta generarne di nuovi dalla dashboard e sostituirli qui. */
-const TURN_CONFIG = {
-  host: 'standard.relay.metered.ca',   // nome del server TURN
-  user: '',                            // <-- incolla qui lo username
-  pass: ''                             // <-- incolla qui la password (credential)
-};
-const ICE_SERVERS = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:global.stun.twilio.com:3478' }
-];
-/* Elenco dei server TURN: usa quelli inseriti nel menu dal singolo giocatore (se ci sono),
-   altrimenti quelli scritti qui sopra in TURN_CONFIG. */
-function turnList(h, u, p) {
-  return [
-    { urls: 'turn:' + h + ':80', username: u, credential: p },
-    { urls: 'turn:' + h + ':80?transport=tcp', username: u, credential: p },
-    { urls: 'turn:' + h + ':443', username: u, credential: p },
-    { urls: 'turns:' + h + ':443?transport=tcp', username: u, credential: p }
-  ];
-}
-function userTurn() {
-  try {
-    const t = JSON.parse(localStorage.getItem('sc_turn') || 'null');
-    if (t && t.u && t.p) return turnList((t.h || TURN_CONFIG.host).trim(), t.u, t.p);
-  } catch (e) { /* storage non disponibile: uso la configurazione fissa */ }
-  if (TURN_CONFIG.user && TURN_CONFIG.pass) return turnList(TURN_CONFIG.host, TURN_CONFIG.user, TURN_CONFIG.pass);
-  return [];
-}
-const allIce = () => ICE_SERVERS.concat(userTurn());
-const peerOptions = () => ({ debug: 0, config: { iceServers: allIce() } });
 const FONT = '"Comic Sans MS","Chalkboard SE","Comic Neue","Marker Felt",cursive,sans-serif';
 
 /* Frasi della chat rapida (testo completo + etichetta breve per i pulsanti) */
@@ -520,137 +480,213 @@ function newPlayer(id, nick, car) {
 const me = () => S.players.get(S.myId);
 
 /* =========================================================================
-   5. RETE (PeerJS) - l'host è il hub: i client parlano solo con lui
-   ========================================================================= */
-const Net = { peer: null, hostConn: null, conns: new Map(), timer: null, stateTimer: 0 };
+   5. RETE - relay MQTT su broker pubblici (WebSocket sicuro, nessun server nostro)
 
+   Perché non il collegamento diretto (WebRTC/PeerJS)? Perché tra reti diverse
+   (dati mobili, Wi-Fi diversi, VPN) spesso viene bloccato. Qui invece ogni giocatore
+   si collega in uscita a un broker pubblico (porta 443/8884, come un normale sito)
+   e i messaggi passano da lì: funziona da qualsiasi rete.
+
+   Argomenti (topic) di una stanza con codice XXXXX:
+     springfield-chaos-v1/XXXXX/host  messaggio "trattenuto" con l'id dell'host.
+                                      Lo cancella il broker se l'host sparisce.
+     springfield-chaos-v1/XXXXX/bus   tutti i messaggi della stanza.
+   Ogni messaggio ha: t = tipo, from = id mittente, (to = destinatario, opzionale).
+   L'host è solo un ruolo: decide lobby, avvio gara e classifica.
+   ========================================================================= */
+const BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://mqtt.eclipseprojects.io:443/mqtt',
+  'wss://test.mosquitto.org:8081'
+];
+const TOPIC_ROOT = 'springfield-chaos-v1/';
+const HOST_TYPES = new Set(['welcome', 'reject', 'lobby', 'start', 'results', 'left']); // solo dall'host
+const RELAY_TYPES = new Set(['s', 'ev', 'take', 'chat', 'dead']);                         // da tutti i giocatori
+const Net = { client: null, hostTopic: '', busTopic: '', timer: null, stateTimer: 0, hb: null, watch: null, seen: new Map(), offlineSince: 0 };
+
+/* Solo per prove in locale: ?broker=ws://127.0.0.1:PORTA */
+function brokerList() {
+  try {
+    const b = new URLSearchParams(location.search).get('broker');
+    if (b && /^wss?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/.test(b)) return [b];
+  } catch (e) { /* ignora */ }
+  return BROKERS;
+}
+const newId = () => 'p' + Math.random().toString(36).slice(2, 10);
 function genCode() {
   let s = ''; for (let i = 0; i < 5; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
   return s;
 }
 function setMsg(id, text, ok) { const e = $(id); e.textContent = text || ''; e.classList.toggle('ok', !!ok); }
+function roomTopics(code) { const base = TOPIC_ROOT + code + '/'; Net.hostTopic = base + 'host'; Net.busTopic = base + 'bus'; }
 
+/* Apre una connessione a un broker (con tempo massimo) */
+function mqttOpen(url, opts, ms) {
+  return new Promise((resolve, reject) => {
+    let c, done = false;
+    try { c = mqtt.connect(url, opts); } catch (e) { reject(e); return; }
+    c.on('error', () => { /* gli errori si gestiscono col timeout */ });
+    const t = setTimeout(() => { if (done) return; done = true; try { c.end(true); } catch (e) { /* ignora */ } reject(new Error('timeout')); }, ms);
+    c.once('connect', () => { if (done) { try { c.end(true); } catch (e) { /* ignora */ } return; } done = true; clearTimeout(t); resolve(c); });
+  });
+}
+const mqttOpts = (id, will) => ({ clientId: 'sc-' + id, keepalive: 10, reconnectPeriod: 2000, connectTimeout: 6000, clean: true, will });
+/* L'host usa il primo broker raggiungibile; chi entra li prova tutti insieme */
+async function connectFirst(urls, opts) {
+  for (const url of urls) { try { return await mqttOpen(url, opts, 6500); } catch (e) { /* prova il prossimo */ } }
+  throw new Error('nessun broker raggiungibile');
+}
+
+/* Chiude tutto: avvisa gli altri (e l'host libera la stanza) */
 function netCleanup() {
-  clearTimeout(Net.timer);
-  try { if (Net.hostConn) Net.hostConn.close(); } catch (e) { /* ignora */ }
-  for (const c of Net.conns.values()) { try { c.close(); } catch (e) { /* ignora */ } }
-  try { if (Net.peer) Net.peer.destroy(); } catch (e) { /* ignora */ }
-  Net.peer = null; Net.hostConn = null; Net.conns = new Map();
+  clearTimeout(Net.timer); clearInterval(Net.hb); clearInterval(Net.watch);
+  const cl = Net.client; Net.client = null; Net.seen = new Map();
+  if (!cl) return;
+  try {
+    if (S.myId && Net.busTopic) cl.publish(Net.busTopic, JSON.stringify({ t: 'bye', from: S.myId }), { qos: 0 });
+    if (S.isHost && Net.hostTopic) cl.publish(Net.hostTopic, '', { qos: 0, retain: true });
+  } catch (e) { /* ignora */ }
+  setTimeout(() => { try { cl.end(true); } catch (e) { /* ignora */ } }, 400);
 }
+addEventListener('pagehide', () => { try { netCleanup(); } catch (e) { /* ignora */ } });
 
-/* ---- Crea stanza (host) ---- */
-function createRoom(attempt = 0) {
-  if (typeof Peer === 'undefined') { setMsg('menu-msg', 'Libreria PeerJS non caricata: controlla la connessione.'); return; }
-  setMsg('menu-msg', 'Creo la stanza…', true); setMenuBusy(true);
-  const code = genCode();
-  const peer = new Peer(PEER_PREFIX + code, peerOptions());
-  Net.peer = peer;
-  peer.on('open', id => {
-    S.isHost = true; S.myId = id; S.hostId = id; S.roomCode = code;
-    S.players = new Map(); S.players.set(id, newPlayer(id, S.nick, S.car));
-    setMenuBusy(false); setMsg('menu-msg', '');
-    enterLobby();
-  });
-  peer.on('connection', conn => {
-    conn.on('data', msg => hostReceive(conn, msg));
-    conn.on('close', () => hostDrop(conn.peer));
-    conn.on('error', () => hostDrop(conn.peer));
-  });
-  peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) { /* ignora */ } });
-  peer.on('error', err => {
-    if (err.type === 'unavailable-id' && attempt < 6) { peer.destroy(); createRoom(attempt + 1); return; }
-    setMenuBusy(false);
-    if (S.screen === 'menu') setMsg('menu-msg', 'Errore di rete (' + err.type + '). Riprova.');
-  });
-}
-
-/* ---- Entra in stanza (client) ----
-   Tre fasi, così l'errore dice davvero cosa non va:
-   1) 'signal'  = raggiungo il server di collegamento PeerJS
-   2) 'conn'    = apro la connessione diretta con l'host (qui falliscono le reti restrittive)
-   3) 'welcome' = l'host mi risponde e mi accetta nella lobby */
-function joinRoom(code) {
-  if (typeof Peer === 'undefined') { setMsg('menu-msg', 'Libreria PeerJS non caricata: controlla la connessione.'); return; }
-  code = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (code.length !== 5) { setMsg('menu-msg', 'Il codice ha 5 caratteri.'); return; }
-  setMsg('menu-msg', 'Contatto il server di collegamento…', true); setMenuBusy(true);
-  const peer = new Peer(peerOptions());
-  Net.peer = peer;
-  let stage = 'signal';
-  const fail = text => { setMenuBusy(false); netCleanup(); setMsg('menu-msg', text); };
-  const timeoutText = () => ({
-    signal: 'Non riesco a raggiungere il server di collegamento (PeerJS). Controlla internet, VPN o ad-blocker e riprova.',
-    conn: 'Stanza trovata, ma non riesco a collegarmi all\'host: la rete blocca le connessioni dirette (Wi-Fi diversi, dati mobili, VPN). Provate sullo stesso Wi-Fi.',
-    welcome: 'Collegato, ma l\'host non risponde. Chiedi all\'host di tenere aperta la pagina.'
-  }[stage]);
-  Net.timer = setTimeout(() => fail(timeoutText()), 20000);
-  peer.on('open', id => {
-    stage = 'conn'; setMsg('menu-msg', 'Cerco la stanza ' + code + '…', true);
-    S.myId = id; S.isHost = false; S.hostId = PEER_PREFIX + code; S.roomCode = code;
-    const conn = peer.connect(S.hostId, { reliable: true, serialization: 'json' });
-    Net.hostConn = conn;
-    conn.on('open', () => { stage = 'welcome'; setMsg('menu-msg', 'Entro nella stanza…', true); conn.send({ t: 'join', nick: S.nick, car: S.car }); });
-    conn.on('data', msg => clientReceive(msg));
-    conn.on('close', () => { if (S.screen !== 'menu') { toMenu('La stanza è stata chiusa dall\'host.'); } });
-    conn.on('error', () => fail('Errore di connessione con l\'host. Riprova.'));
-  });
-  peer.on('error', err => {
-    if (err.type === 'peer-unavailable') fail('Stanza non trovata: controlla il codice e che l\'host abbia ancora la pagina aperta.');
-    else if (S.screen === 'menu') fail('Errore di rete (' + err.type + '). ' + timeoutText());
-  });
-  peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) { /* ignora */ } });
+/* Battito, controllo presenze e controllo della connessione */
+function startHeartbeats() {
+  Net.hb = setInterval(() => pub({ t: 'hb' }), 3000);
+  Net.watch = setInterval(() => {
+    const now = performance.now();
+    if (Net.client && !Net.client.connected) {                       // connessione persa: aspetto, poi esco
+      if (!Net.offlineSince) Net.offlineSince = now; else if (now - Net.offlineSince > 15000) { toMenu('Connessione persa.'); return; }
+    } else Net.offlineSince = 0;
+    if (!S.isHost) return;
+    for (const id of [...S.players.keys()]) if (id !== S.myId && now - (Net.seen.get(id) || now) > 9000) hostDrop(id);
+  }, 2000);
 }
 
 /* ---- Invio messaggi ---- */
-function hostBroadcast(msg, exceptId) {
-  for (const [id, c] of Net.conns) if (id !== exceptId && c.open) c.send(msg);
+function pub(msg) {
+  const cl = Net.client; if (!cl || !cl.connected) return;
+  msg.from = S.myId;
+  try { cl.publish(Net.busTopic, JSON.stringify(msg), { qos: 0 }); } catch (e) { /* ignora */ }
 }
-/* Invia un messaggio "mio": l'host lo manda a tutti, il client all'host (che lo inoltra) */
-function netEmit(msg) {
-  if (S.isHost) { msg.id = S.myId; hostBroadcast(msg); }
-  else if (Net.hostConn && Net.hostConn.open) Net.hostConn.send(msg);
-}
+const hostBroadcast = msg => pub(msg);
+const netEmit = msg => pub(msg);
 function lobbyList() {
   return [...S.players.values()].map(p => ({ id: p.id, nick: p.nick, car: p.car, host: p.id === S.hostId }));
 }
 
-/* ---- Ricezione lato host ---- */
-const RELAY_TYPES = new Set(['s', 'ev', 'take', 'chat', 'dead']);
-function hostReceive(conn, msg) {
-  if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
-  const id = conn.peer;
-  if (msg.t === 'join') {
-    if (S.players.has(id)) return;
-    if (S.race && !S.race.over && S.race.active) { conn.send({ t: 'reject', reason: 'Gara in corso: riprova tra poco.' }); setTimeout(() => conn.close(), 300); return; }
-    if (S.players.size >= MAX_PLAYERS) { conn.send({ t: 'reject', reason: 'Stanza piena.' }); setTimeout(() => conn.close(), 300); return; }
-    Net.conns.set(id, conn);
-    S.players.set(id, newPlayer(id, msg.nick, msg.car));
-    conn.send({ t: 'welcome', you: id, host: S.hostId });
-    hostBroadcast({ t: 'lobby', players: lobbyList() });
-    renderLobby();
-    return;
-  }
-  if (!S.players.has(id) || !RELAY_TYPES.has(msg.t)) return;
-  msg.id = id;                         // l'host impone l'id mittente (anti-spoofing)
-  handleNet(msg);
-  hostBroadcast(msg, id);              // inoltra agli altri
-}
-function hostDrop(id) {
-  if (!Net.conns.has(id) && !S.players.has(id)) return;
-  Net.conns.delete(id);
-  const p = S.players.get(id);
-  if (S.race && S.race.active && p && !S.race.results.has(id) && S.race.ids.includes(id)) hostRecord(id, p.score, p.aliveTime);
-  S.players.delete(id);
-  hostBroadcast({ t: 'left', id });
-  hostBroadcast({ t: 'lobby', players: lobbyList() });
-  if (S.screen === 'lobby') renderLobby();
-  if (S.race && S.race.active) hostCheckEnd();
+/* ---- Crea stanza (host) ---- */
+async function createRoom(attempt = 0) {
+  if (typeof mqtt === 'undefined') { setMsg('menu-msg', 'Libreria di rete non caricata: controlla la connessione o l\'ad-blocker.'); return; }
+  setMsg('menu-msg', 'Creo la stanza…', true); setMenuBusy(true);
+  const code = genCode(), myId = newId(); roomTopics(code);
+  let cl;
+  try { cl = await connectFirst(brokerList(), mqttOpts(myId, { topic: Net.hostTopic, payload: '', qos: 0, retain: true })); }
+  catch (e) { setMenuBusy(false); setMsg('menu-msg', 'Non riesco a raggiungere i server di collegamento. Controlla internet, VPN o ad-blocker (usa "Problemi di connessione?").'); return; }
+  // il codice è già usato da un'altra stanza? (quasi impossibile) -> ne genero un altro
+  const taken = await new Promise(res => {
+    let seen = false;
+    const h = (t, p) => { if (t === Net.hostTopic && p.length) { seen = true; res(true); } };
+    cl.on('message', h); cl.subscribe(Net.hostTopic, { qos: 0 });
+    setTimeout(() => { cl.removeListener('message', h); res(seen); }, 900);
+  });
+  if (taken) { try { cl.end(true); } catch (e) { /* ignora */ } if (attempt < 4) { createRoom(attempt + 1); return; } setMenuBusy(false); setMsg('menu-msg', 'Errore nel creare la stanza. Riprova.'); return; }
+  Net.client = cl;
+  S.isHost = true; S.myId = myId; S.hostId = myId; S.roomCode = code;
+  S.players = new Map(); S.players.set(myId, newPlayer(myId, S.nick, S.car));
+  cl.on('message', onMqtt); cl.subscribe(Net.busTopic, { qos: 0 });
+  cl.publish(Net.hostTopic, JSON.stringify({ id: myId }), { qos: 0, retain: true });   // "stanza aperta"
+  startHeartbeats(); setMenuBusy(false); setMsg('menu-msg', '');
+  enterLobby();
 }
 
-/* ---- Ricezione lato client ---- */
-function clientReceive(msg) {
-  if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return;
-  handleNet(msg);
+/* ---- Entra in stanza (client) ---- */
+async function joinRoom(code) {
+  if (typeof mqtt === 'undefined') { setMsg('menu-msg', 'Libreria di rete non caricata: controlla la connessione o l\'ad-blocker.'); return; }
+  code = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 5) { setMsg('menu-msg', 'Il codice ha 5 caratteri.'); return; }
+  setMsg('menu-msg', 'Cerco la stanza ' + code + '…', true); setMenuBusy(true);
+  const myId = newId(); roomTopics(code);
+  const opts = mqttOpts(myId, { topic: Net.busTopic, payload: JSON.stringify({ t: 'bye', from: myId }), qos: 0, retain: false });
+  const urls = brokerList(); let connected = 0, winner = null, finished = false;
+  await new Promise(resolve => {
+    let pending = urls.length;
+    const one = () => { if (--pending === 0) resolve(); };
+    urls.forEach(url => {
+      mqttOpen(url, opts, 7000).then(cl => {
+        connected++;
+        if (finished) { if (!winner || winner.cl !== cl) { try { cl.end(true); } catch (e) { /* ignora */ } } return one(); }
+        const h = (t, p) => {
+          if (t !== Net.hostTopic || !p.length || winner) return;
+          try { const d = JSON.parse(p.toString()); winner = { cl, id: String(d.id).slice(0, 24) }; resolve(); } catch (e) { /* ignora */ }
+        };
+        cl.on('message', h); cl.subscribe(Net.hostTopic, { qos: 0 });
+        setTimeout(one, 5500);      // nessuna stanza su questo broker entro 5,5 s
+      }).catch(one);
+    });
+  });
+  finished = true;
+  if (!winner) {
+    setMenuBusy(false);
+    setMsg('menu-msg', connected ? 'Stanza non trovata: controlla il codice e che l\'host abbia ancora la pagina aperta.'
+                               : 'Non riesco a raggiungere i server di collegamento. Controlla internet, VPN o ad-blocker (usa "Problemi di connessione?").');
+    return;
+  }
+  const cl = winner.cl;
+  Net.client = cl; S.myId = myId; S.isHost = false; S.hostId = winner.id; S.roomCode = code;
+  cl.removeAllListeners('message'); cl.on('message', onMqtt);
+  const fail = text => { setMenuBusy(false); netCleanup(); setMsg('menu-msg', text); };
+  Net.timer = setTimeout(() => fail('Collegato, ma l\'host non risponde. Chiedi all\'host di tenere aperta la pagina.'), 10000);
+  setMsg('menu-msg', 'Entro nella stanza…', true);
+  cl.subscribe(Net.busTopic, { qos: 0 }, err => {
+    if (err) { fail('Errore di rete. Riprova.'); return; }
+    startHeartbeats(); pub({ t: 'join', nick: S.nick, car: S.car });
+  });
+}
+
+/* ---- Ricezione di tutto ciò che arriva dal broker ---- */
+function onMqtt(topic, payload) {
+  if (topic === Net.hostTopic) {                                     // presenza dell'host
+    const txt = payload.toString();
+    if (!txt) { if (!S.isHost && S.screen !== 'menu') toMenu('La stanza è stata chiusa dall\'host.'); return; }
+    return;
+  }
+  if (topic !== Net.busTopic) return;
+  let m; try { m = JSON.parse(payload.toString()); } catch (e) { return; }
+  if (!m || typeof m !== 'object' || typeof m.t !== 'string' || typeof m.from !== 'string') return;
+  if (m.from === S.myId) return;                                     // i miei stessi messaggi
+  if (m.to && m.to !== S.myId) return;                               // destinato a un altro
+  Net.seen.set(m.from, performance.now());
+  if (HOST_TYPES.has(m.t)) { if (m.from === S.hostId) handleNet(m); return; }   // solo l'host può comandare
+  m.id = m.from;
+  if (m.t === 'hb') return;
+  if (m.t === 'join') { if (S.isHost) hostReceive(m); return; }
+  if (m.t === 'bye') { if (S.isHost) hostDrop(m.id); return; }
+  if (!RELAY_TYPES.has(m.t) || !S.players.has(m.id)) return;
+  handleNet(m);
+}
+
+/* ---- Logica dell'host ---- */
+function hostReceive(m) {
+  const id = m.id;
+  if (S.players.has(id)) { pub({ t: 'welcome', to: id }); pub({ t: 'lobby', players: lobbyList() }); return; }   // join ripetuto
+  if (S.race && S.race.active && !S.race.over) { pub({ t: 'reject', to: id, reason: 'Gara in corso: riprova tra poco.' }); return; }
+  if (S.players.size >= MAX_PLAYERS) { pub({ t: 'reject', to: id, reason: 'Stanza piena.' }); return; }
+  S.players.set(id, newPlayer(id, m.nick, m.car));
+  pub({ t: 'welcome', to: id });
+  pub({ t: 'lobby', players: lobbyList() });
+  renderLobby();
+}
+function hostDrop(id) {
+  if (!S.players.has(id) || id === S.myId) return;
+  const p = S.players.get(id);
+  if (S.race && S.race.active && p && !S.race.results.has(id) && S.race.ids.includes(id)) hostRecord(id, p.score, Math.max(0, (performance.now() - S.race.startAt) / 1000));
+  S.players.delete(id); Net.seen.delete(id);
+  pub({ t: 'left', id });
+  pub({ t: 'lobby', players: lobbyList() });
+  if (S.screen === 'lobby') renderLobby();
+  if (S.race && S.race.active) hostCheckEnd();
 }
 
 /* ---- Gestione comune dei messaggi (host e client) ---- */
@@ -1096,7 +1132,7 @@ function updateWorld(dt, t) {
 /* Invio periodico del mio stato (circa 15 volte al secondo) */
 function sendState(dt) {
   const p = me(); if (!p || !p.alive || !S.race.active) return;
-  Net.stateTimer -= dt; if (Net.stateTimer > 0) return; Net.stateTimer = 0.066;
+  Net.stateTimer -= dt; if (Net.stateTimer > 0) return; Net.stateTimer = 0.08;
   netEmit({ t: 's', x: Math.round(p.x), y: Math.round(p.y), a: +p.rot.toFixed(2), hp: p.hp, tb: p.turboOn ? 1 : 0, sp: p.spinT > 0 ? 1 : 0, sk: p.skidT > 0 ? 1 : 0, iv: p.inv > 0 ? 1 : 0, sc: p.score });
 }
 
@@ -1404,61 +1440,36 @@ function fallbackCopy(text, done) {
   document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) { /* ignora */ } ta.remove();
 }
 
-/* ---- Diagnosi della connessione: dice a che punto si blocca ---- */
-function gatherCandidateTypes(ms) {
-  return new Promise(res => {
-    let pc; const types = new Set();
-    try { pc = new RTCPeerConnection({ iceServers: allIce() }); } catch (e) { res(null); return; }
-    const done = () => { clearTimeout(timer); try { pc.close(); } catch (e) { /* ignora */ } res(types); };
-    const timer = setTimeout(done, ms);
-    pc.createDataChannel('x');
-    pc.onicecandidate = e => { if (!e.candidate) { done(); return; } const m = / typ (\w+)/.exec(e.candidate.candidate); if (m) types.add(m[1]); };
-    pc.createOffer().then(o => pc.setLocalDescription(o)).catch(done);
-  });
-}
+/* ---- Diagnosi della connessione: prova ogni server di collegamento ---- */
 async function runDiagnostics() {
   const out = $('diag-out'), btn = $('btn-diag'); out.textContent = ''; btn.disabled = true;
   const line = (ok, text) => { const li = document.createElement('li'); li.textContent = (ok === null ? 'ℹ️ ' : ok ? '✅ ' : '❌ ') + text; out.appendChild(li); };
   try {
-    if (typeof Peer === 'undefined') { line(false, 'La libreria PeerJS non si è caricata (internet assente o bloccata da un ad-blocker).'); return; }
-    line(true, 'Libreria PeerJS caricata.');
-    line(null, 'Controllo il server di collegamento…');
-    const sig = await new Promise(res => {
-      let p; const to = setTimeout(() => { try { p.destroy(); } catch (e) { /* ignora */ } res('timeout'); }, 9000);
-      try { p = new Peer(peerOptions()); } catch (e) { clearTimeout(to); res('errore'); return; }
-      p.on('open', () => { clearTimeout(to); p.destroy(); res('ok'); });
-      p.on('error', e => { clearTimeout(to); try { p.destroy(); } catch (x) { /* ignora */ } res(e.type || 'errore'); });
-    });
-    if (sig !== 'ok') { line(false, 'Server di collegamento PeerJS non raggiungibile (' + sig + '). Controlla internet, VPN o ad-blocker, oppure riprova più tardi: il servizio gratuito a volte è sovraccarico.'); return; }
-    line(true, 'Server di collegamento PeerJS raggiungibile.');
-    line(null, 'Controllo la rete (STUN/TURN), ci vogliono alcuni secondi…');
-    const types = await gatherCandidateTypes(10000);
-    if (!types) { line(false, 'Questo browser non supporta WebRTC: il multiplayer non può funzionare.'); return; }
-    const hasTurn = userTurn().length > 0;
-    if (!types.has('srflx') && !types.has('relay')) line(false, 'Il browser non riesce a scoprire il tuo indirizzo pubblico: la rete (o una VPN) blocca il traffico necessario. Giocare con persone fuori dal tuo Wi-Fi sarà probabilmente impossibile senza TURN.');
-    else line(true, 'La rete consente il collegamento diretto con la maggior parte delle altre reti.');
-    if (types.has('relay')) line(true, 'Il server TURN funziona: dovresti riuscire a collegarti anche da reti difficili (dati mobili, Wi-Fi aziendali).');
-    else if (hasTurn) line(false, 'Hai inserito un TURN ma non risponde: controlla username e password.');
-    else line(null, 'Nessun TURN configurato. Se ti colleghi da una rete diversa (es. dati mobili) e fallisce, serve il TURN: vedi sotto.');
+    if (typeof mqtt === 'undefined') { line(false, 'La libreria di rete non si è caricata (internet assente o bloccata da un ad-blocker).'); return; }
+    line(true, 'Libreria di rete caricata.');
+    line(null, 'Provo i server di collegamento, ci vogliono alcuni secondi…');
+    const res = await Promise.all(brokerList().map(async url => {
+      const t0 = performance.now();
+      try { const c = await mqttOpen(url, { clientId: 'sc-test-' + newId(), reconnectPeriod: 0, connectTimeout: 6000 }, 7000); const ms = Math.round(performance.now() - t0); c.end(true); return { url, ok: true, ms }; }
+      catch (e) { return { url, ok: false }; }
+    }));
+    let okN = 0;
+    for (const r of res) {
+      let host = r.url; try { host = new URL(r.url).hostname; } catch (e) { /* ignora */ }
+      if (r.ok) okN++;
+      line(r.ok, host + (r.ok ? ' raggiungibile (' + r.ms + ' ms)' : ' NON raggiungibile'));
+    }
+    if (!okN) line(false, 'Nessun server raggiungibile: la rete, una VPN o un ad-blocker blocca le connessioni sicure (WebSocket). Prova a disattivarli o a cambiare rete (es. dati mobili).');
+    else line(true, okN + ' su ' + res.length + ' raggiungibili: puoi giocare anche da reti diverse.');
   } finally { btn.disabled = false; }
 }
-function loadTurnForm() {
-  try { const t = JSON.parse(localStorage.getItem('sc_turn') || 'null'); if (t) { $('turn-user').value = t.u || ''; $('turn-pass').value = t.p || ''; $('turn-host').value = t.h || ''; } } catch (e) { /* ignora */ }
-}
 $('btn-diag').addEventListener('click', runDiagnostics);
-$('btn-turn-save').addEventListener('click', () => {
-  const u = $('turn-user').value.trim(), p = $('turn-pass').value.trim(), h = $('turn-host').value.trim();
-  try {
-    if (!u || !p) { localStorage.removeItem('sc_turn'); setMsg('turn-msg', 'TURN rimosso.', true); return; }
-    localStorage.setItem('sc_turn', JSON.stringify({ u, p, h })); setMsg('turn-msg', 'Salvato. Ora premi "Testa la connessione".', true);
-  } catch (e) { setMsg('turn-msg', 'Impossibile salvare (storage bloccato).'); }
-});
 
 /* Avvio: ripristina nick/auto, costruisce chat, legge ?r=CODICE dall'indirizzo */
 (function init() {
   S.nick = cleanNick(safeStore('sc_nick') || ''); if (safeStore('sc_nick')) $('nick').value = S.nick;
   const car = safeStore('sc_car'); if (CARS[car]) S.car = car;
-  buildCarPicker(); loadTurnForm();
+  buildCarPicker();
   buildChat($('chat-lobby')); buildChat($('chat-game-side')); buildChat($('chat-game-touch'));
   try { const r = new URLSearchParams(location.search).get('r'); if (r) $('join-code').value = r.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5); } catch (e) { /* ignora */ }
   if (isTouchDevice) document.body.classList.add('force-touch');
