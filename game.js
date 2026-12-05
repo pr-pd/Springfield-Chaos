@@ -473,7 +473,7 @@ function newPlayer(id, nick, car) {
     x: W / 2, y: 560, tx: W / 2, ty: 560, vx: 0, vy: 0, rot: 0,
     hp: 3, alive: true, score: 0, scoreF: 0, turbo: 50, turboOn: false,
     item: null, inv: 0, spinT: 0, skidT: 0, slowT: 0, shake: 0,
-    trailT: 0, dropAcc: 0, smokeT: 0, hopT: 0, exhaust: 0, bubble: null, hasState: false,
+    trailT: 0, dropAcc: 0, smokeT: 0, hopT: 0, bvx: 0, bvy: 0, bumpCd: 0, wobT: 0, offCd: 0, kicks: [], kickT: 0, exhaust: 0, bubble: null, hasState: false,
     pothole: null, aliveTime: 0
   };
 }
@@ -1017,6 +1017,52 @@ function honk() {
   floatText(p.x, p.y - 56, word, '#ffd90f', word.length > 8 ? 16 : 20);
 }
 
+/* Fuori strada: appena il centro dell'auto passa sul cordolo/erba parte un testa-coda
+   e l'auto viene "sbattuta" a destra e a sinistra (spinte che si smorzano), poi torna in carreggiata. */
+function offRoad(p, dt) {
+  if (p.offCd > 0) p.offCd -= dt;
+  const off = p.x < ROAD_L - 6 || p.x > ROAD_R + 6;
+  if (off && p.offCd <= 0) {
+    const inward = p.x < W / 2 ? 1 : -1;                                // verso la strada
+    p.offCd = 1.8; p.spinT = Math.max(p.spinT, 1.0); p.slowT = Math.max(p.slowT, 1.0); p.shake = Math.max(p.shake, 0.3);
+    p.kickT = 0; p.kicks = [{ at: 0, v: inward * 420 }, { at: 0.28, v: -inward * 240 }, { at: 0.56, v: inward * 180 }];
+    Sound.squeal(); vibrate([60, 40, 60]);
+    floatText(p.x + inward * 40, p.y - 40, 'FUORI STRADA!', '#ff8a00', 18);
+    p.scoreF = Math.max(0, p.scoreF - 20);
+  }
+  if (p.kicks.length) {
+    p.kickT += dt;
+    while (p.kicks.length && p.kicks[0].at <= p.kickT) {               // ogni spinta: botto, polvere e scossa
+      const k = p.kicks.shift(); p.bvx = k.v; p.shake = Math.max(p.shake, 0.18); Sound.thud();
+      for (let i = 0; i < 7; i++) spawnP({ x: p.x, y: p.y + 20, vx: (Math.random() - 0.5) * 140 - Math.sign(k.v) * 40, vy: -20 + Math.random() * 60, life: 0.45, max: 0.45, size: 4 + Math.random() * 4, color: ['#c9a36b', '#8a6a3a', '#7bd35a'][i % 3] });
+    }
+  }
+}
+
+/* Urto tra auto: ogni client sposta SOLO la propria auto lontano da quella dell'altro.
+   Le posizioni sono simmetriche, quindi i due rimbalzano uno via dall'altro. Niente danni. */
+function bumpPlayers(p) {
+  const a = CARS[p.car];
+  for (const q of S.players.values()) {
+    if (q.id === S.myId || !q.alive || !q.hasState) continue;
+    const b = CARS[q.car];
+    const dw = (a.w + b.w) * 0.5 * 0.92, dh = (a.h + b.h) * 0.5 * 0.9;      // zona di contatto un po' più stretta della sagoma
+    const dx = p.x - q.x, dy = p.y - q.y;
+    if (Math.abs(dx) >= dw || Math.abs(dy) >= dh) continue;
+    const ox = dw - Math.abs(dx), oy = dh - Math.abs(dy);                  // quanto si sovrappongono sui due assi
+    const strong = (p.turboOn || q.turboOn) ? 1.4 : 1;
+    const sx = dx >= 0 ? 1 : -1, sy = dy >= 0 ? 1 : -1;
+    if (ox * 1.6 < oy) { p.x += sx * ox * 0.6; p.bvx = sx * Math.max(Math.abs(p.bvx), 300 * strong); p.vx *= 0.3; }   // urto laterale
+    else { p.y += sy * oy * 0.6; p.bvy = sy * Math.max(Math.abs(p.bvy), 230 * strong); p.bvx += sx * 90; }              // urto davanti/dietro
+    if (p.bumpCd <= 0) {                                                   // effetti, senza ripeterli di continuo
+      p.bumpCd = 0.35; p.wobT = 0.35; p.shake = Math.max(p.shake, 0.15); Sound.thud(); vibrate(35);
+      const cx = (p.x + q.x) / 2, cy = (p.y + q.y) / 2;
+      for (let i = 0; i < 8; i++) { const ang = Math.random() * 6.28, sp = 60 + Math.random() * 120; spawnP({ x: cx, y: cy, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: 0.35, max: 0.35, size: 3 + Math.random() * 3, color: ['#ffd90f', '#fff', '#ff8a00'][i % 3] }); }
+      floatText(cx, cy - 30, ['BANG!', 'CLONK!', 'BONK!'][(Math.random() * 3) | 0], '#ffd90f', 22);
+    }
+  }
+}
+
 /* Aggiornamento di fisica e collisioni del mio giocatore */
 function updateMe(dt, t) {
   const p = me(), R = S.race; if (!p || !p.alive) return;
@@ -1042,9 +1088,16 @@ function updateMe(dt, t) {
   // --- movimento ---
   const tvx = ix * 270 * mul, tvy = iy * 230 * mul;
   p.vx = lerp(p.vx, tvx, Math.min(1, dt * 9)); p.vy = lerp(p.vy, tvy, Math.min(1, dt * 9));
-  p.x += p.vx * dt; p.y += (p.vy + 22) * dt;               // la macchina scivola lentamente indietro
+  p.x += (p.vx + p.bvx) * dt; p.y += (p.vy + p.bvy + 22) * dt;   // la macchina scivola lentamente indietro
+  const damp = Math.exp(-6 * dt); p.bvx *= damp; p.bvy *= damp;   // la spinta dell'urto svanisce in fretta
+  if (p.bumpCd > 0) p.bumpCd -= dt;
+  if (p.wobT > 0) p.wobT -= dt;
   p.x = clamp(p.x, 24, W - 24); p.y = clamp(p.y, 70, H - 30);
-  if (p.spinT <= 0) p.rot = lerp(p.rot, clamp(p.vx / 700, -0.4, 0.4), Math.min(1, dt * 10));
+  bumpPlayers(p);                                                  // urti con le auto degli altri giocatori
+  p.x = clamp(p.x, 24, W - 24); p.y = clamp(p.y, 70, H - 30);
+  offRoad(p, dt);                                                  // fuori strada: testa-coda e rimbalzi
+  const wob = p.wobT > 0 ? Math.sin(performance.now() / 22) * 0.3 * (p.wobT / 0.35) : 0;   // scossone dopo l'urto
+  if (p.spinT <= 0) p.rot = lerp(p.rot, clamp(p.vx / 700, -0.4, 0.4) + wob, Math.min(1, dt * 10));
   // --- punteggio ---
   p.scoreF += dt * 10 * (wantTurbo ? 2 : 1); p.score = Math.floor(p.scoreF);
   // --- scia del barile radioattivo ---
