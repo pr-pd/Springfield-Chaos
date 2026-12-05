@@ -122,6 +122,14 @@ input[type=text] {
 .menu-actions { display: grid; gap: 14px; margin-top: 16px; }
 .join-row { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; }
 
+/* Diagnosi connessione */
+.netbox { margin-top: 12px; border: 3px solid var(--ink); border-radius: 14px; padding: 8px 12px; background: #f3faff; }
+.netbox summary { cursor: pointer; font-weight: bold; }
+.netbox .small { font-size: 12px; margin: 8px 0; }
+.netbox input { margin: 4px 0; font-size: 14px; padding: 8px 10px; }
+.netbox hr { border: 0; border-top: 3px dashed var(--ink); margin: 12px 0 4px; }
+.diag { list-style: none; margin: 8px 0 0; padding: 0; font-size: 13px; font-weight: bold; display: grid; gap: 6px; }
+
 /* ---------- Lobby ---------- */
 .room-box { text-align: center; background: #fff3a8; border: 4px dashed var(--ink); border-radius: 16px; padding: 10px; }
 .room-label { font-size: 13px; font-weight: bold; }

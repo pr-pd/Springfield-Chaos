@@ -32,25 +32,46 @@ const PEER_PREFIX = 'springfield-chaos-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // niente 0/O/1/I
 const MAX_PLAYERS = 8;
 
-/* Server ICE per WebRTC. I server STUN gratuiti bastano per la maggior parte delle
-   reti domestiche. Se due giocatori non riescono a collegarsi (Wi-Fi diversi, dati
-   mobili, reti aziendali) serve un server TURN che faccia da ponte: crea un account
-   gratuito su https://www.metered.ca/tools/openrelay/ (20 GB/mese gratis) e incolla
-   qui sotto i dati che ti fornisce, ad esempio:
-     { urls: 'turn:standard.relay.metered.ca:80',  username: 'TUO_USER', credential: 'TUA_PASSWORD' },
-     { urls: 'turn:standard.relay.metered.ca:443', username: 'TUO_USER', credential: 'TUA_PASSWORD' },
-     { urls: 'turns:standard.relay.metered.ca:443?transport=tcp', username: 'TUO_USER', credential: 'TUA_PASSWORD' }
-   Attenzione: in una repo pubblica queste credenziali sono visibili a chiunque. */
-const TURN_SERVERS = [
-  // { urls: 'turn:standard.relay.metered.ca:80', username: '...', credential: '...' },
-];
+/* ===== CONFIGURAZIONE RETE (da compilare per giocare da reti diverse) =====
+   Per giocare con amici in posti diversi (casa, dati mobili, ufficio...) serve un
+   server TURN: un "ponte" che fa passare i dati quando il collegamento diretto è
+   bloccato. Il servizio gratuito di Metered offre 20 GB/mese, abbondanti per questo gioco.
+     1) Crea un account gratuito su https://www.metered.ca/ e un progetto TURN.
+     2) Nella dashboard cerca "username" e "credential" (password) e il nome del server.
+     3) Scrivili qui sotto: da quel momento TUTTI i giocatori li usano in automatico.
+   Nota: in una repo pubblica questi dati sono visibili a chiunque; se qualcuno ne abusa
+   basta generarne di nuovi dalla dashboard e sostituirli qui. */
+const TURN_CONFIG = {
+  host: 'standard.relay.metered.ca',   // nome del server TURN
+  user: '',                            // <-- incolla qui lo username
+  pass: ''                             // <-- incolla qui la password (credential)
+};
 const ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:global.stun.twilio.com:3478' }
-].concat(TURN_SERVERS);
-const peerOptions = () => ({ debug: 0, config: { iceServers: ICE_SERVERS } });
+];
+/* Elenco dei server TURN: usa quelli inseriti nel menu dal singolo giocatore (se ci sono),
+   altrimenti quelli scritti qui sopra in TURN_CONFIG. */
+function turnList(h, u, p) {
+  return [
+    { urls: 'turn:' + h + ':80', username: u, credential: p },
+    { urls: 'turn:' + h + ':80?transport=tcp', username: u, credential: p },
+    { urls: 'turn:' + h + ':443', username: u, credential: p },
+    { urls: 'turns:' + h + ':443?transport=tcp', username: u, credential: p }
+  ];
+}
+function userTurn() {
+  try {
+    const t = JSON.parse(localStorage.getItem('sc_turn') || 'null');
+    if (t && t.u && t.p) return turnList((t.h || TURN_CONFIG.host).trim(), t.u, t.p);
+  } catch (e) { /* storage non disponibile: uso la configurazione fissa */ }
+  if (TURN_CONFIG.user && TURN_CONFIG.pass) return turnList(TURN_CONFIG.host, TURN_CONFIG.user, TURN_CONFIG.pass);
+  return [];
+}
+const allIce = () => ICE_SERVERS.concat(userTurn());
+const peerOptions = () => ({ debug: 0, config: { iceServers: allIce() } });
 const FONT = '"Comic Sans MS","Chalkboard SE","Comic Neue","Marker Felt",cursive,sans-serif';
 
 /* Frasi della chat rapida (testo completo + etichetta breve per i pulsanti) */
@@ -1383,11 +1404,61 @@ function fallbackCopy(text, done) {
   document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) { /* ignora */ } ta.remove();
 }
 
+/* ---- Diagnosi della connessione: dice a che punto si blocca ---- */
+function gatherCandidateTypes(ms) {
+  return new Promise(res => {
+    let pc; const types = new Set();
+    try { pc = new RTCPeerConnection({ iceServers: allIce() }); } catch (e) { res(null); return; }
+    const done = () => { clearTimeout(timer); try { pc.close(); } catch (e) { /* ignora */ } res(types); };
+    const timer = setTimeout(done, ms);
+    pc.createDataChannel('x');
+    pc.onicecandidate = e => { if (!e.candidate) { done(); return; } const m = / typ (\w+)/.exec(e.candidate.candidate); if (m) types.add(m[1]); };
+    pc.createOffer().then(o => pc.setLocalDescription(o)).catch(done);
+  });
+}
+async function runDiagnostics() {
+  const out = $('diag-out'), btn = $('btn-diag'); out.textContent = ''; btn.disabled = true;
+  const line = (ok, text) => { const li = document.createElement('li'); li.textContent = (ok === null ? 'ℹ️ ' : ok ? '✅ ' : '❌ ') + text; out.appendChild(li); };
+  try {
+    if (typeof Peer === 'undefined') { line(false, 'La libreria PeerJS non si è caricata (internet assente o bloccata da un ad-blocker).'); return; }
+    line(true, 'Libreria PeerJS caricata.');
+    line(null, 'Controllo il server di collegamento…');
+    const sig = await new Promise(res => {
+      let p; const to = setTimeout(() => { try { p.destroy(); } catch (e) { /* ignora */ } res('timeout'); }, 9000);
+      try { p = new Peer(peerOptions()); } catch (e) { clearTimeout(to); res('errore'); return; }
+      p.on('open', () => { clearTimeout(to); p.destroy(); res('ok'); });
+      p.on('error', e => { clearTimeout(to); try { p.destroy(); } catch (x) { /* ignora */ } res(e.type || 'errore'); });
+    });
+    if (sig !== 'ok') { line(false, 'Server di collegamento PeerJS non raggiungibile (' + sig + '). Controlla internet, VPN o ad-blocker, oppure riprova più tardi: il servizio gratuito a volte è sovraccarico.'); return; }
+    line(true, 'Server di collegamento PeerJS raggiungibile.');
+    line(null, 'Controllo la rete (STUN/TURN), ci vogliono alcuni secondi…');
+    const types = await gatherCandidateTypes(10000);
+    if (!types) { line(false, 'Questo browser non supporta WebRTC: il multiplayer non può funzionare.'); return; }
+    const hasTurn = userTurn().length > 0;
+    if (!types.has('srflx') && !types.has('relay')) line(false, 'Il browser non riesce a scoprire il tuo indirizzo pubblico: la rete (o una VPN) blocca il traffico necessario. Giocare con persone fuori dal tuo Wi-Fi sarà probabilmente impossibile senza TURN.');
+    else line(true, 'La rete consente il collegamento diretto con la maggior parte delle altre reti.');
+    if (types.has('relay')) line(true, 'Il server TURN funziona: dovresti riuscire a collegarti anche da reti difficili (dati mobili, Wi-Fi aziendali).');
+    else if (hasTurn) line(false, 'Hai inserito un TURN ma non risponde: controlla username e password.');
+    else line(null, 'Nessun TURN configurato. Se ti colleghi da una rete diversa (es. dati mobili) e fallisce, serve il TURN: vedi sotto.');
+  } finally { btn.disabled = false; }
+}
+function loadTurnForm() {
+  try { const t = JSON.parse(localStorage.getItem('sc_turn') || 'null'); if (t) { $('turn-user').value = t.u || ''; $('turn-pass').value = t.p || ''; $('turn-host').value = t.h || ''; } } catch (e) { /* ignora */ }
+}
+$('btn-diag').addEventListener('click', runDiagnostics);
+$('btn-turn-save').addEventListener('click', () => {
+  const u = $('turn-user').value.trim(), p = $('turn-pass').value.trim(), h = $('turn-host').value.trim();
+  try {
+    if (!u || !p) { localStorage.removeItem('sc_turn'); setMsg('turn-msg', 'TURN rimosso.', true); return; }
+    localStorage.setItem('sc_turn', JSON.stringify({ u, p, h })); setMsg('turn-msg', 'Salvato. Ora premi "Testa la connessione".', true);
+  } catch (e) { setMsg('turn-msg', 'Impossibile salvare (storage bloccato).'); }
+});
+
 /* Avvio: ripristina nick/auto, costruisce chat, legge ?r=CODICE dall'indirizzo */
 (function init() {
   S.nick = cleanNick(safeStore('sc_nick') || ''); if (safeStore('sc_nick')) $('nick').value = S.nick;
   const car = safeStore('sc_car'); if (CARS[car]) S.car = car;
-  buildCarPicker();
+  buildCarPicker(); loadTurnForm();
   buildChat($('chat-lobby')); buildChat($('chat-game-side')); buildChat($('chat-game-touch'));
   try { const r = new URLSearchParams(location.search).get('r'); if (r) $('join-code').value = r.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5); } catch (e) { /* ignora */ }
   if (isTouchDevice) document.body.classList.add('force-touch');
