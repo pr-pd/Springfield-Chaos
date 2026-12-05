@@ -500,10 +500,10 @@ const BROKERS = [
   'wss://mqtt.eclipseprojects.io:443/mqtt',
   'wss://test.mosquitto.org:8081'
 ];
-const TOPIC_ROOT = 'springfield-chaos-v1/';
+const TOPIC_ROOT = 'springfield-chaos-v2/';
 const HOST_TYPES = new Set(['welcome', 'reject', 'lobby', 'start', 'results', 'left', 'closed']); // solo dall'host
 const RELAY_TYPES = new Set(['s', 'ev', 'take', 'chat', 'dead']);                         // da tutti i giocatori
-const Net = { clients: [], hostTopic: '', busTopic: '', timer: null, goneTimer: null, stateTimer: 0, hb: null, watch: null, seen: new Map(), offlineSince: 0 };
+const Net = { clients: [], hostTopic: '', busTopic: '', timer: null, goneTimer: null, hostSeen: 0, stateTimer: 0, hb: null, watch: null, seen: new Map(), offlineSince: 0 };
 
 /* Solo per prove in locale: ?broker=ws://127.0.0.1:PORTA */
 function brokerList() {
@@ -547,7 +547,6 @@ function netCleanup() {
     try {
       if (S.isHost && S.myId && Net.busTopic) cl.publish(Net.busTopic, JSON.stringify({ t: 'closed', from: S.myId }), { qos: 0 });   // chiusura volontaria
       if (S.myId && Net.busTopic) cl.publish(Net.busTopic, JSON.stringify({ t: 'bye', from: S.myId }), { qos: 0 });
-      if (S.isHost && Net.hostTopic) cl.publish(Net.hostTopic, '', { qos: 0, retain: true });
     } catch (e) { /* ignora */ }
     setTimeout(() => { try { cl.end(true); } catch (e) { /* ignora */ } }, 400);
   }
@@ -562,7 +561,10 @@ function startHeartbeats() {
     if (Net.clients.length && !Net.clients.some(c => c.connected)) {                       // connessione persa: aspetto, poi esco
       if (!Net.offlineSince) Net.offlineSince = now; else if (now - Net.offlineSince > 15000) { toMenu('Connessione persa.'); return; }
     } else Net.offlineSince = 0;
-    if (!S.isHost) return;
+    if (!S.isHost) {
+      if (S.screen !== 'menu' && Net.hostSeen && now - Net.hostSeen > 25000) toMenu('L\'host non risponde più: la stanza potrebbe essere chiusa.');
+      return;
+    }
     const lim = (S.race && S.race.active) ? 12000 : 40000;           // in lobby si può uscire un attimo (es. per mandare il codice)
     for (const id of [...S.players.keys()]) if (id !== S.myId && now - (Net.seen.get(id) || now) > lim) hostDrop(id);
   }, 2000);
@@ -580,15 +582,15 @@ function lobbyList() {
 }
 
 /* ---- Crea stanza (host) ----
-   L'host si collega a TUTTI i server raggiungibili e pubblica la stanza su ognuno: chi entra
-   usa quello che la sua rete permette. I messaggi che arrivano da un server vengono girati
-   agli altri (ponte), così i giocatori su server diversi si vedono lo stesso. */
+   La stanza si trova SENZA messaggi "trattenuti" (i server pubblici non li garantiscono):
+   chi entra pubblica {t:'find'} e l'host risponde {t:'here'}.
+   L'host si collega a TUTTI i server raggiungibili e fa da ponte tra loro: i messaggi che
+   arrivano da un server vengono girati agli altri, così chi usa server diversi si vede lo stesso. */
 function updateNetInfo() {
   const names = Net.clients.filter(c => c.connected).map(c => { try { return new URL(c.options.href || c.options.hostname).hostname.replace(/^(broker|mqtt)\./, ''); } catch (e) { return c.options && c.options.hostname || '?'; } });
   const el = $('lobby-net'); if (el) el.textContent = S.isHost && names.length ? 'Server collegati: ' + names.join(', ') : '';
 }
-function hostAttach(cl, myId) {
-  const announce = () => { try { cl.publish(Net.hostTopic, JSON.stringify({ id: myId }), { qos: 0, retain: true }); } catch (e) { /* ignora */ } updateNetInfo(); };
+function hostAttach(cl) {
   cl.on('message', (t, p) => {
     onMqtt(t, p);
     if (t === Net.busTopic && Net.clients.length > 1) {              // ponte verso gli altri server
@@ -599,35 +601,36 @@ function hostAttach(cl, myId) {
     }
   });
   cl.subscribe(Net.busTopic, { qos: 0 });
-  announce(); cl.on('connect', announce);   // "stanza aperta": rifatto a ogni riconnessione (il telefono può sospendere la pagina)
-  cl.on('close', updateNetInfo);
+  cl.on('close', updateNetInfo); cl.on('connect', updateNetInfo);
+  updateNetInfo();
 }
 async function createRoom(attempt = 0, custom = '') {
   if (typeof mqtt === 'undefined') { setMsg('menu-msg', 'Libreria di rete non caricata: controlla la connessione o l\'ad-blocker.'); return; }
   setMsg('menu-msg', 'Creo la stanza…', true); setMenuBusy(true);
   const code = custom || genCode(), myId = newId(); roomTopics(code);
-  const opts = mqttOpts(myId, { topic: Net.hostTopic, payload: '', qos: 0, retain: true });
-  const urls = brokerList(); let first = null, started = false, lateOk = true;
+  const opts = mqttOpts(myId, undefined);
+  const urls = brokerList(); let first = null, started = false, lateOk = true; const late = [];
   // mi collego a tutti i server insieme; vado avanti appena il primo risponde, gli altri si aggiungono man mano
   await new Promise(resolve => {
     let pending = urls.length;
     urls.forEach(url => mqttOpen(url, opts, 6500).then(cl => {
-      if (!started) { if (!first) { first = cl; resolve(); } else Net._late = (Net._late || []).concat(cl); }
-      else if (lateOk && S.isHost && S.myId === myId) { Net.clients.push(cl); hostAttach(cl, myId); }
+      if (!started) { if (!first) { first = cl; resolve(); } else late.push(cl); }
+      else if (lateOk && S.isHost && S.myId === myId) { Net.clients.push(cl); hostAttach(cl); }
       else { try { cl.end(true); } catch (e) { /* ignora */ } }
     }).catch(() => {}).finally(() => { if (--pending === 0) resolve(); }));
   });
   const cl = first;
   if (!cl) { setMenuBusy(false); setMsg('menu-msg', 'Non riesco a raggiungere i server di collegamento. Controlla internet, VPN o ad-blocker (usa "Problemi di connessione?").'); return; }
-  // il codice è già usato da un'altra stanza? -> con codice scelto errore, altrimenti ne genero un altro
+  // esiste già una stanza con questo codice? chiedo "c'è qualcuno?" e aspetto una risposta
   const taken = await new Promise(res => {
     let seen = false;
-    const h = (t, p) => { if (t === Net.hostTopic && p.length) { seen = true; res(true); } };
-    cl.on('message', h); cl.subscribe(Net.hostTopic, { qos: 0 });
-    setTimeout(() => { cl.removeListener('message', h); res(seen); }, 900);
+    const h = (t, p) => { if (t !== Net.busTopic) return; try { const m = JSON.parse(p.toString()); if (m && m.t === 'here' && m.to === myId) { seen = true; res(true); } } catch (e) { /* ignora */ } };
+    cl.on('message', h);
+    cl.subscribe(Net.busTopic, { qos: 0 }, () => { try { cl.publish(Net.busTopic, JSON.stringify({ t: 'find', from: myId }), { qos: 0 }); } catch (e) { /* ignora */ } });
+    setTimeout(() => { cl.removeListener('message', h); res(seen); }, 1400);
   });
   if (taken) {
-    started = true; lateOk = false; try { cl.end(true); } catch (e) { /* ignora */ } (Net._late || []).forEach(c => { try { c.end(true); } catch (e) { /* ignora */ } }); Net._late = [];
+    started = true; lateOk = false; try { cl.end(true); } catch (e) { /* ignora */ } late.forEach(c => { try { c.end(true); } catch (e) { /* ignora */ } });
     if (custom) { setMenuBusy(false); setMsg('menu-msg', 'Il codice "' + custom + '" è già usato da un\'altra stanza: scegline un altro.'); return; }
     if (attempt < 4) { createRoom(attempt + 1); return; }
     setMenuBusy(false); setMsg('menu-msg', 'Errore nel creare la stanza. Riprova.'); return;
@@ -635,9 +638,8 @@ async function createRoom(attempt = 0, custom = '') {
   started = true;
   S.isHost = true; S.myId = myId; S.hostId = myId; S.roomCode = code;
   S.players = new Map(); S.players.set(myId, newPlayer(myId, S.nick, S.car));
-  Net.clients = [cl]; hostAttach(cl, myId);
-  for (const c of (Net._late || [])) { Net.clients.push(c); hostAttach(c, myId); }   // server che avevano già risposto
-  Net._late = [];
+  Net.clients = [cl]; hostAttach(cl);
+  for (const c of late) { Net.clients.push(c); hostAttach(c); }   // server che avevano già risposto
   startHeartbeats(); setMenuBusy(false); setMsg('menu-msg', '');
   enterLobby(); updateNetInfo();
 }
@@ -650,29 +652,34 @@ async function joinRoom(code) {
   setMsg('menu-msg', 'Cerco la stanza ' + code + '…', true); setMenuBusy(true);
   const myId = newId(); roomTopics(code);
   const opts = mqttOpts(myId, { topic: Net.busTopic, payload: JSON.stringify({ t: 'bye', from: myId }), qos: 0, retain: false });
-  const urls = brokerList(); let connected = 0, winner = null, finished = false; const reached = [];
+  const urls = brokerList(); let winner = null, finished = false; const reached = [], open = [];
+  // provo tutti i server insieme: su ognuno chiedo "c'è la stanza?" (più volte) e prendo il primo che risponde
   await new Promise(resolve => {
     let pending = urls.length;
     const one = () => { if (--pending === 0) resolve(); };
     urls.forEach(url => {
-      mqttOpen(url, opts, 7000).then(cl => {
-        connected++; reached.push(url);
-        if (finished) { if (!winner || winner.cl !== cl) { try { cl.end(true); } catch (e) { /* ignora */ } } return one(); }
+      mqttOpen(url, opts, 8000).then(cl => {
+        reached.push(url);
+        if (finished) { try { cl.end(true); } catch (e) { /* ignora */ } return one(); }
+        open.push(cl);
         const h = (t, p) => {
-          if (t !== Net.hostTopic || !p.length || winner) return;
-          try { const d = JSON.parse(p.toString()); winner = { cl, id: String(d.id).slice(0, 24) }; resolve(); } catch (e) { /* ignora */ }
+          if (t !== Net.busTopic || winner) return;
+          try { const m = JSON.parse(p.toString()); if (m && m.t === 'here' && m.to === myId && typeof m.from === 'string') { winner = { cl, id: m.from.slice(0, 24) }; resolve(); } } catch (e) { /* ignora */ }
         };
-        cl.on('message', h); cl.subscribe(Net.hostTopic, { qos: 0 });
-        setTimeout(one, 7000);      // nessuna stanza su questo broker entro 5,5 s
+        cl.on('message', h);
+        const ask = () => { try { cl.publish(Net.busTopic, JSON.stringify({ t: 'find', from: myId }), { qos: 0 }); } catch (e) { /* ignora */ } };
+        cl.subscribe(Net.busTopic, { qos: 0 }, () => { ask(); let n = 0; const iv = setInterval(() => { if (winner || finished || ++n > 4) clearInterval(iv); else ask(); }, 1500); });
+        setTimeout(one, 8000);
       }).catch(one);
     });
   });
   finished = true;
+  for (const c of open) if (!winner || c !== winner.cl) { try { c.end(true); } catch (e) { /* ignora */ } }   // chiudo i server non usati
   if (!winner) {
     setMenuBusy(false);
     const names = reached.map(u => { try { return new URL(u).hostname.replace(/^(broker|mqtt)\./, ''); } catch (e) { return u; } }).join(', ');
-    setMsg('menu-msg', connected ? 'Stanza non trovata (cercata su: ' + names + '). Controlla il codice e che l\'host abbia la pagina aperta e aggiornata (stessa "Versione" in basso).'
-                               : 'Non riesco a raggiungere i server di collegamento. Controlla internet, VPN o ad-blocker (usa "Problemi di connessione?").');
+    setMsg('menu-msg', reached.length ? 'Stanza non trovata (cercata su: ' + names + '). Controlla il codice e che l\'host abbia la pagina aperta e aggiornata (stessa "Versione" in basso).'
+                                      : 'Non riesco a raggiungere i server di collegamento. Controlla internet, VPN o ad-blocker (usa "Problemi di connessione?").');
     return;
   }
   const cl = winner.cl;
@@ -682,21 +689,11 @@ async function joinRoom(code) {
   const fail = text => { setMenuBusy(false); netCleanup(); setMsg('menu-msg', text); };
   Net.timer = setTimeout(() => fail('Collegato, ma l\'host non risponde. Chiedi all\'host di tenere aperta la pagina.'), 10000);
   setMsg('menu-msg', 'Entro nella stanza…', true);
-  cl.subscribe(Net.busTopic, { qos: 0 }, err => {
-    if (err) { fail('Errore di rete. Riprova.'); return; }
-    startHeartbeats(); pub({ t: 'join', nick: S.nick, car: S.car });
-  });
+  startHeartbeats(); pub({ t: 'join', nick: S.nick, car: S.car });
 }
 
-/* ---- Ricezione di tutto ciò che arriva dal broker ---- */
+/* ---- Ricezione di ciò che arriva dal server ---- */
 function onMqtt(topic, payload) {
-  if (topic === Net.hostTopic) {                                     // presenza dell'host
-    if (S.isHost) return;
-    if (!payload.toString()) {                                      // stanza sparita: l'host può essere solo in pausa, aspetto 20 s
-      if (S.screen !== 'menu' && !Net.goneTimer) Net.goneTimer = setTimeout(() => { Net.goneTimer = null; toMenu('La stanza è stata chiusa dall\'host.'); }, 20000);
-    } else { clearTimeout(Net.goneTimer); Net.goneTimer = null; }   // l'host è tornato
-    return;
-  }
   if (topic !== Net.busTopic) return;
   let m; try { m = JSON.parse(payload.toString()); } catch (e) { return; }
   if (!m || typeof m !== 'object' || typeof m.t !== 'string' || typeof m.from !== 'string') return;
@@ -704,7 +701,9 @@ function onMqtt(topic, payload) {
   if (m._r && S.isHost) return;                                      // già ricevuto dal server originale (giro del ponte)
   if (m.to && m.to !== S.myId) return;                               // destinato a un altro
   Net.seen.set(m.from, performance.now());
-  if (HOST_TYPES.has(m.t)) { if (m.from === S.hostId) handleNet(m); return; }   // solo l'host può comandare
+  if (m.from === S.hostId) Net.hostSeen = performance.now();
+  if (m.t === 'find') { if (S.isHost) pub({ t: 'here', to: m.from }); return; }   // "c'è la stanza?" -> "sì, sono qui"
+  if (HOST_TYPES.has(m.t)) { if (m.from === S.hostId) handleNet(m); return; }     // solo l'host può comandare
   m.id = m.from;
   if (m.t === 'hb') return;
   if (m.t === 'join') { if (S.isHost) hostReceive(m); return; }
@@ -738,7 +737,7 @@ function hostDrop(id) {
 /* ---- Gestione comune dei messaggi (host e client) ---- */
 function handleNet(m) {
   switch (m.t) {
-    case 'welcome': clearTimeout(Net.timer); setMenuBusy(false); setMsg('menu-msg', ''); break;
+    case 'welcome': Net.hostSeen = performance.now(); clearTimeout(Net.timer); setMenuBusy(false); setMsg('menu-msg', ''); break;
     case 'reject': toMenu(String(m.reason || 'Accesso rifiutato.').slice(0, 80)); break;
     case 'lobby': {
       const old = S.players; const next = new Map();
@@ -1510,8 +1509,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   keepAwake();
   if (!Net.clients.length || !S.myId) return;
-  if (S.isHost) { for (const cl of Net.clients) { try { cl.publish(Net.hostTopic, JSON.stringify({ id: S.myId }), { qos: 0, retain: true }); } catch (e) { /* ignora */ } } }
-  else if (S.screen === 'lobby') pub({ t: 'join', nick: S.nick, car: S.car });
+  if (!S.isHost) { Net.hostSeen = performance.now(); if (S.screen === 'lobby') pub({ t: 'join', nick: S.nick, car: S.car }); }   // dopo una pausa dò tempo all'host
 });
 
 /* =========================================================================
@@ -1572,14 +1570,18 @@ async function runDiagnostics() {
     line(null, 'Provo i server di collegamento, ci vogliono alcuni secondi…');
     const res = await Promise.all(brokerList().map(async url => {
       const t0 = performance.now();
-      try { const c = await mqttOpen(url, { clientId: 'sc-test-' + newId(), reconnectPeriod: 0, connectTimeout: 6000 }, 7000); const ms = Math.round(performance.now() - t0); c.end(true); return { url, ok: true, ms }; }
-      catch (e) { return { url, ok: false }; }
+      try {
+        const c = await mqttOpen(url, { clientId: 'sc-test-' + newId(), reconnectPeriod: 0, connectTimeout: 6000 }, 7000); const ms = Math.round(performance.now() - t0);
+        const topic = TOPIC_ROOT + 'test/' + newId();                      // provo davvero a mandare e ricevere un messaggio
+        const echo = await new Promise(res => { const to = setTimeout(() => res(false), 4000); c.on('message', t => { if (t === topic) { clearTimeout(to); res(true); } }); c.subscribe(topic, { qos: 0 }, () => c.publish(topic, 'x', { qos: 0 })); });
+        c.end(true); return { url, ok: true, ms, echo };
+      } catch (e) { return { url, ok: false }; }
     }));
     let okN = 0;
     for (const r of res) {
       let host = r.url; try { host = new URL(r.url).hostname; } catch (e) { /* ignora */ }
-      if (r.ok) okN++;
-      line(r.ok, host + (r.ok ? ' raggiungibile (' + r.ms + ' ms)' : ' NON raggiungibile'));
+      if (r.ok && r.echo) okN++;
+      line(r.ok && r.echo, host + (!r.ok ? ' NON raggiungibile' : r.echo ? ' funziona (' + r.ms + ' ms)' : ' si collega ma NON scambia messaggi'));
     }
     if (!okN) line(false, 'Nessun server raggiungibile: la rete, una VPN o un ad-blocker blocca le connessioni sicure (WebSocket). Prova a disattivarli o a cambiare rete (es. dati mobili).');
     else line(true, okN + ' su ' + res.length + ' raggiungibili: puoi giocare anche da reti diverse.');
@@ -1590,7 +1592,7 @@ $('btn-diag').addEventListener('click', runDiagnostics);
 /* Avvio: ripristina nick/auto, costruisce chat, legge ?r=CODICE dall'indirizzo */
 (function init() {
   /* Controllo versione: se index.html e game.js non sono della stessa versione, avvisa */
-  const GAME_VERSION = '6';
+  const GAME_VERSION = '7';
   try {
     const meta = document.querySelector('meta[name="sc-version"]');
     $('ver').textContent = 'Versione ' + GAME_VERSION;
