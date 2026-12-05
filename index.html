@@ -30,9 +30,11 @@
       <div id="car-picker" class="car-picker"></div>
 
       <div class="menu-actions">
+        <input id="room-name" type="text" maxlength="12" placeholder="Codice scelto da te (facoltativo)" autocomplete="off" autocapitalize="characters" spellcheck="false">
         <button id="btn-create" class="btn btn-yellow">🍩 Crea Stanza</button>
+        <p class="hint">Lascia vuoto il codice per averne uno casuale, oppure scegline uno da concordare con gli amici (3-12 lettere o numeri). Un codice facile da indovinare può essere usato da chiunque.</p>
         <div class="join-row">
-          <input id="join-code" type="text" maxlength="5" placeholder="CODICE" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <input id="join-code" type="text" maxlength="12" placeholder="CODICE" autocomplete="off" autocapitalize="characters" spellcheck="false">
           <button id="btn-join" class="btn btn-blue">Entra in Stanza</button>
         </div>
       </div>
@@ -56,6 +58,7 @@
         <div class="room-label">Codice stanza</div>
         <div id="room-code" class="room-code">-----</div>
         <button id="btn-copy" class="btn btn-small btn-blue">📋 Copia Codice</button>
+        <button id="btn-invite" class="btn btn-small btn-yellow">📤 Invita</button>
       </div>
       <div id="lobby-players" class="lobby-players"></div>
       <p id="lobby-msg" class="msg" role="status"></p>

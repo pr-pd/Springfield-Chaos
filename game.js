@@ -501,9 +501,9 @@ const BROKERS = [
   'wss://test.mosquitto.org:8081'
 ];
 const TOPIC_ROOT = 'springfield-chaos-v1/';
-const HOST_TYPES = new Set(['welcome', 'reject', 'lobby', 'start', 'results', 'left']); // solo dall'host
+const HOST_TYPES = new Set(['welcome', 'reject', 'lobby', 'start', 'results', 'left', 'closed']); // solo dall'host
 const RELAY_TYPES = new Set(['s', 'ev', 'take', 'chat', 'dead']);                         // da tutti i giocatori
-const Net = { client: null, hostTopic: '', busTopic: '', timer: null, stateTimer: 0, hb: null, watch: null, seen: new Map(), offlineSince: 0 };
+const Net = { client: null, hostTopic: '', busTopic: '', timer: null, goneTimer: null, stateTimer: 0, hb: null, watch: null, seen: new Map(), offlineSince: 0 };
 
 /* Solo per prove in locale: ?broker=ws://127.0.0.1:PORTA */
 function brokerList() {
@@ -531,7 +531,7 @@ function mqttOpen(url, opts, ms) {
     c.once('connect', () => { if (done) { try { c.end(true); } catch (e) { /* ignora */ } return; } done = true; clearTimeout(t); resolve(c); });
   });
 }
-const mqttOpts = (id, will) => ({ clientId: 'sc-' + id, keepalive: 10, reconnectPeriod: 2000, connectTimeout: 6000, clean: true, will });
+const mqttOpts = (id, will) => ({ clientId: 'sc-' + id, keepalive: 30, reconnectPeriod: 2000, connectTimeout: 6000, clean: true, will });
 /* L'host usa il primo broker raggiungibile; chi entra li prova tutti insieme */
 async function connectFirst(urls, opts) {
   for (const url of urls) { try { return await mqttOpen(url, opts, 6500); } catch (e) { /* prova il prossimo */ } }
@@ -540,16 +540,17 @@ async function connectFirst(urls, opts) {
 
 /* Chiude tutto: avvisa gli altri (e l'host libera la stanza) */
 function netCleanup() {
-  clearTimeout(Net.timer); clearInterval(Net.hb); clearInterval(Net.watch);
+  clearTimeout(Net.timer); clearTimeout(Net.goneTimer); Net.goneTimer = null; clearInterval(Net.hb); clearInterval(Net.watch);
   const cl = Net.client; Net.client = null; Net.seen = new Map();
   if (!cl) return;
   try {
+    if (S.isHost && S.myId && Net.busTopic) cl.publish(Net.busTopic, JSON.stringify({ t: 'closed', from: S.myId }), { qos: 0 });   // chiusura volontaria
     if (S.myId && Net.busTopic) cl.publish(Net.busTopic, JSON.stringify({ t: 'bye', from: S.myId }), { qos: 0 });
     if (S.isHost && Net.hostTopic) cl.publish(Net.hostTopic, '', { qos: 0, retain: true });
   } catch (e) { /* ignora */ }
   setTimeout(() => { try { cl.end(true); } catch (e) { /* ignora */ } }, 400);
 }
-addEventListener('pagehide', () => { try { netCleanup(); } catch (e) { /* ignora */ } });
+addEventListener('pagehide', e => { if (e.persisted) return; try { netCleanup(); } catch (x) { /* ignora */ } });   // solo chiusura vera, non pausa dell'app
 
 /* Battito, controllo presenze e controllo della connessione */
 function startHeartbeats() {
@@ -560,7 +561,8 @@ function startHeartbeats() {
       if (!Net.offlineSince) Net.offlineSince = now; else if (now - Net.offlineSince > 15000) { toMenu('Connessione persa.'); return; }
     } else Net.offlineSince = 0;
     if (!S.isHost) return;
-    for (const id of [...S.players.keys()]) if (id !== S.myId && now - (Net.seen.get(id) || now) > 9000) hostDrop(id);
+    const lim = (S.race && S.race.active) ? 12000 : 40000;           // in lobby si può uscire un attimo (es. per mandare il codice)
+    for (const id of [...S.players.keys()]) if (id !== S.myId && now - (Net.seen.get(id) || now) > lim) hostDrop(id);
   }, 2000);
 }
 
@@ -577,10 +579,10 @@ function lobbyList() {
 }
 
 /* ---- Crea stanza (host) ---- */
-async function createRoom(attempt = 0) {
+async function createRoom(attempt = 0, custom = '') {
   if (typeof mqtt === 'undefined') { setMsg('menu-msg', 'Libreria di rete non caricata: controlla la connessione o l\'ad-blocker.'); return; }
   setMsg('menu-msg', 'Creo la stanza…', true); setMenuBusy(true);
-  const code = genCode(), myId = newId(); roomTopics(code);
+  const code = custom || genCode(), myId = newId(); roomTopics(code);
   let cl;
   try { cl = await connectFirst(brokerList(), mqttOpts(myId, { topic: Net.hostTopic, payload: '', qos: 0, retain: true })); }
   catch (e) { setMenuBusy(false); setMsg('menu-msg', 'Non riesco a raggiungere i server di collegamento. Controlla internet, VPN o ad-blocker (usa "Problemi di connessione?").'); return; }
@@ -591,12 +593,18 @@ async function createRoom(attempt = 0) {
     cl.on('message', h); cl.subscribe(Net.hostTopic, { qos: 0 });
     setTimeout(() => { cl.removeListener('message', h); res(seen); }, 900);
   });
-  if (taken) { try { cl.end(true); } catch (e) { /* ignora */ } if (attempt < 4) { createRoom(attempt + 1); return; } setMenuBusy(false); setMsg('menu-msg', 'Errore nel creare la stanza. Riprova.'); return; }
+  if (taken) {
+    try { cl.end(true); } catch (e) { /* ignora */ }
+    if (custom) { setMenuBusy(false); setMsg('menu-msg', 'Il codice "' + custom + '" è già usato da un\'altra stanza: scegline un altro.'); return; }
+    if (attempt < 4) { createRoom(attempt + 1); return; }
+    setMenuBusy(false); setMsg('menu-msg', 'Errore nel creare la stanza. Riprova.'); return;
+  }
   Net.client = cl;
   S.isHost = true; S.myId = myId; S.hostId = myId; S.roomCode = code;
   S.players = new Map(); S.players.set(myId, newPlayer(myId, S.nick, S.car));
   cl.on('message', onMqtt); cl.subscribe(Net.busTopic, { qos: 0 });
-  cl.publish(Net.hostTopic, JSON.stringify({ id: myId }), { qos: 0, retain: true });   // "stanza aperta"
+  const announce = () => { try { cl.publish(Net.hostTopic, JSON.stringify({ id: myId }), { qos: 0, retain: true }); } catch (e) { /* ignora */ } };
+  announce(); cl.on('connect', announce);        // "stanza aperta": rifatto a ogni riconnessione (il telefono può sospendere la pagina)
   startHeartbeats(); setMenuBusy(false); setMsg('menu-msg', '');
   enterLobby();
 }
@@ -605,7 +613,7 @@ async function createRoom(attempt = 0) {
 async function joinRoom(code) {
   if (typeof mqtt === 'undefined') { setMsg('menu-msg', 'Libreria di rete non caricata: controlla la connessione o l\'ad-blocker.'); return; }
   code = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (code.length !== 5) { setMsg('menu-msg', 'Il codice ha 5 caratteri.'); return; }
+  if (code.length < 3 || code.length > 12) { setMsg('menu-msg', 'Il codice ha da 3 a 12 lettere o numeri.'); return; }
   setMsg('menu-msg', 'Cerco la stanza ' + code + '…', true); setMenuBusy(true);
   const myId = newId(); roomTopics(code);
   const opts = mqttOpts(myId, { topic: Net.busTopic, payload: JSON.stringify({ t: 'bye', from: myId }), qos: 0, retain: false });
@@ -622,7 +630,7 @@ async function joinRoom(code) {
           try { const d = JSON.parse(p.toString()); winner = { cl, id: String(d.id).slice(0, 24) }; resolve(); } catch (e) { /* ignora */ }
         };
         cl.on('message', h); cl.subscribe(Net.hostTopic, { qos: 0 });
-        setTimeout(one, 5500);      // nessuna stanza su questo broker entro 5,5 s
+        setTimeout(one, 7000);      // nessuna stanza su questo broker entro 5,5 s
       }).catch(one);
     });
   });
@@ -636,6 +644,7 @@ async function joinRoom(code) {
   const cl = winner.cl;
   Net.client = cl; S.myId = myId; S.isHost = false; S.hostId = winner.id; S.roomCode = code;
   cl.removeAllListeners('message'); cl.on('message', onMqtt);
+  cl.on('connect', () => { if (!S.isHost && S.screen === 'lobby') pub({ t: 'join', nick: S.nick, car: S.car }); });   // dopo una riconnessione
   const fail = text => { setMenuBusy(false); netCleanup(); setMsg('menu-msg', text); };
   Net.timer = setTimeout(() => fail('Collegato, ma l\'host non risponde. Chiedi all\'host di tenere aperta la pagina.'), 10000);
   setMsg('menu-msg', 'Entro nella stanza…', true);
@@ -648,8 +657,10 @@ async function joinRoom(code) {
 /* ---- Ricezione di tutto ciò che arriva dal broker ---- */
 function onMqtt(topic, payload) {
   if (topic === Net.hostTopic) {                                     // presenza dell'host
-    const txt = payload.toString();
-    if (!txt) { if (!S.isHost && S.screen !== 'menu') toMenu('La stanza è stata chiusa dall\'host.'); return; }
+    if (S.isHost) return;
+    if (!payload.toString()) {                                      // stanza sparita: l'host può essere solo in pausa, aspetto 20 s
+      if (S.screen !== 'menu' && !Net.goneTimer) Net.goneTimer = setTimeout(() => { Net.goneTimer = null; toMenu('La stanza è stata chiusa dall\'host.'); }, 20000);
+    } else { clearTimeout(Net.goneTimer); Net.goneTimer = null; }   // l'host è tornato
     return;
   }
   if (topic !== Net.busTopic) return;
@@ -700,6 +711,7 @@ function handleNet(m) {
         const p = old.get(e.id) || newPlayer(e.id, e.nick, e.car);
         p.nick = cleanNick(e.nick); p.car = CARS[e.car] ? e.car : 'pink'; next.set(e.id, p);
       }
+      if (!S.isHost && S.screen === 'lobby' && !next.has(S.myId)) { pub({ t: 'join', nick: S.nick, car: S.car }); return; }   // ero stato tolto per assenza: rientro
       S.players = next;
       if (S.screen === 'menu') enterLobby(); else if (S.screen === 'lobby') renderLobby();
       break;
@@ -712,6 +724,7 @@ function handleNet(m) {
     case 'dead': onRemoteDead(m); break;
     case 'left': { const p = S.players.get(m.id); if (p && S.race && S.race.active) p.alive = false; if (S.screen === 'lobby') { S.players.delete(m.id); renderLobby(); } break; }
     case 'results': showResults(m.list); break;
+    case 'closed': if (!S.isHost && S.screen !== 'menu') toMenu('La stanza è stata chiusa dall\'host.'); break;
   }
 }
 
@@ -756,9 +769,10 @@ function toMenu(msg) {
 }
 function enterLobby() {
   showScreen('lobby'); $('room-code').textContent = S.roomCode;
+  $('room-code').style.fontSize = S.roomCode.length > 9 ? '26px' : S.roomCode.length > 6 ? '34px' : '';
   keepAwake();
   $('btn-start').classList.toggle('hidden', !S.isHost);
-  setMsg('lobby-msg', S.isHost ? 'Condividi il codice con gli amici, poi avvia la gara!' : 'Aspetta che l\'host avvii la gara…', true);
+  setMsg('lobby-msg', S.isHost ? 'Condividi il codice con gli amici (puoi uscire un attimo dalla pagina per mandarlo), poi avvia la gara!' : 'Aspetta che l\'host avvii la gara…', true);
   renderLobby();
 }
 function renderLobby() {
@@ -1404,7 +1418,13 @@ $('btn-full').addEventListener('click', () => {
 /* Mantiene lo schermo acceso durante la gara (dove supportato) */
 let wakeLock = null;
 async function keepAwake() { try { if (navigator.wakeLock && S.screen === 'game') wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { /* ignora */ } }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  keepAwake();
+  const cl = Net.client; if (!cl || !S.myId) return;
+  if (S.isHost) { try { cl.publish(Net.hostTopic, JSON.stringify({ id: S.myId }), { qos: 0, retain: true }); } catch (e) { /* ignora */ } }
+  else if (S.screen === 'lobby') pub({ t: 'join', nick: S.nick, car: S.car });
+});
 
 /* =========================================================================
    11. AVVIO - menu, lobby, pulsanti
@@ -1422,14 +1442,28 @@ function buildCarPicker() {
 }
 function readNick() { S.nick = cleanNick($('nick').value); $('nick').value = S.nick; safeStore('sc_nick', S.nick); return S.nick; }
 
-$('btn-create').addEventListener('click', () => { Sound.init(); readNick(); createRoom(); });
+const cleanCode = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+$('btn-create').addEventListener('click', () => {
+  Sound.init(); readNick();
+  const custom = cleanCode($('room-name').value); $('room-name').value = custom;
+  if (custom && custom.length < 3) { setMsg('menu-msg', 'Il codice scelto da te deve avere da 3 a 12 lettere o numeri (oppure lascialo vuoto).'); return; }
+  safeStore('sc_room', custom); createRoom(0, custom);
+});
+$('room-name').addEventListener('input', e => { e.target.value = cleanCode(e.target.value); });
 $('btn-join').addEventListener('click', () => { Sound.init(); readNick(); joinRoom($('join-code').value); });
-$('join-code').addEventListener('input', e => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5); });
+$('join-code').addEventListener('input', e => { e.target.value = cleanCode(e.target.value); });
 $('join-code').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-join').click(); });
 $('btn-leave').addEventListener('click', () => toMenu());
 $('btn-exit').addEventListener('click', () => toMenu());
 $('btn-start').addEventListener('click', () => { Sound.init(); hostStartRace(); keepAwake(); });
 $('btn-again').addEventListener('click', () => { Sound.init(); hostStartRace(); });
+/* Invita: apre il menu di condivisione del telefono (WhatsApp ecc.) con il link già pronto */
+$('btn-invite').addEventListener('click', () => {
+  const url = location.origin + location.pathname + '?r=' + S.roomCode;
+  const text = 'Vieni a giocare a Springfield Chaos! Codice stanza: ' + S.roomCode;
+  if (navigator.share) navigator.share({ title: 'Springfield Chaos', text, url }).catch(() => { /* annullato */ });
+  else fallbackCopy(text + ' ' + url, () => setMsg('lobby-msg', 'Link copiato: incollalo ai tuoi amici.', true));
+});
 $('btn-copy').addEventListener('click', () => {
   const code = S.roomCode, done = () => { setMsg('lobby-msg', 'Codice copiato: ' + code, true); };
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).then(done, () => fallbackCopy(code, done));
@@ -1471,7 +1505,8 @@ $('btn-diag').addEventListener('click', runDiagnostics);
   const car = safeStore('sc_car'); if (CARS[car]) S.car = car;
   buildCarPicker();
   buildChat($('chat-lobby')); buildChat($('chat-game-side')); buildChat($('chat-game-touch'));
-  try { const r = new URLSearchParams(location.search).get('r'); if (r) $('join-code').value = r.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5); } catch (e) { /* ignora */ }
+  const savedRoom = safeStore('sc_room'); if (savedRoom) $('room-name').value = cleanCode(savedRoom);
+  try { const r = new URLSearchParams(location.search).get('r'); if (r) $('join-code').value = cleanCode(r); } catch (e) { /* ignora */ }
   if (isTouchDevice) document.body.classList.add('force-touch');
   requestAnimationFrame(loop);
 })();

@@ -93,7 +93,7 @@ input[type=text] {
   border: 4px solid var(--ink); border-radius: 14px; background: #fffbe0;
   -webkit-user-select: text; user-select: text;
 }
-#join-code { text-transform: uppercase; text-align: center; letter-spacing: 4px; font-weight: bold; }
+#room-name, #join-code { text-transform: uppercase; text-align: center; letter-spacing: 4px; font-weight: bold; }
 
 /* Selettore auto */
 .car-picker { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
