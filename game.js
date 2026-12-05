@@ -492,7 +492,7 @@ function newPlayer(id, nick, car) {
     x: W / 2, y: 560, tx: W / 2, ty: 560, vx: 0, vy: 0, rot: 0,
     hp: 3, alive: true, score: 0, scoreF: 0, turbo: 50, turboOn: false,
     item: null, inv: 0, spinT: 0, skidT: 0, slowT: 0, shake: 0,
-    trailT: 0, dropAcc: 0, smokeT: 0, exhaust: 0, bubble: null, hasState: false,
+    trailT: 0, dropAcc: 0, smokeT: 0, hopT: 0, exhaust: 0, bubble: null, hasState: false,
     pothole: null, aliveTime: 0
   };
 }
@@ -852,6 +852,16 @@ function explosion(x, y, big) {
   }
   spawnP({ x, y: y - 20, life: 0.9, max: 0.9, type: 't', text: big ? 'BOOM!' : 'CRASH!', size: big ? 40 : 28, color: '#ffd90f', vy: -30 });
 }
+/* Testa-coda con saltino (colpito da un oggetto lanciato): stelline e niente fiamme */
+const HOP_TIME = 0.7;
+function spinHop(p, word) {
+  p.hopT = HOP_TIME;
+  for (let i = 0; i < 12; i++) {
+    const a = Math.random() * 6.28, sp = 70 + Math.random() * 130;
+    spawnP({ x: p.x, y: p.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40, life: 0.6, max: 0.6, size: 4 + Math.random() * 4, color: ['#ffd90f', '#fff', '#ff7fc0'][i % 3] });
+  }
+  if (word) floatText(p.x, p.y - 56, word, '#ff7fc0', 24);
+}
 function floatText(x, y, text, color, size) { spawnP({ x, y, vy: -60, life: 0.9, max: 0.9, type: 't', text, size: size || 22, color: color || '#fff' }); }
 function vibrate(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { /* non supportato */ } }
 
@@ -880,7 +890,7 @@ function onRemoteState(m) {
   p.tx = clamp(+m.x || 0, 0, W); p.ty = clamp(+m.y || 0, -80, H + 80);
   if (!p.hasState) { p.x = p.tx; p.y = p.ty; p.hasState = true; }
   p.rot = clamp(+m.a || 0, -40, 40); p.hp = clamp(m.hp | 0, 0, 3);
-  p.turboOn = !!m.tb; p.spinT = m.sp ? 1 : 0; p.skidT = m.sk ? 1 : 0; p.inv = m.iv ? 1 : 0; p.score = +m.sc || 0;
+  p.turboOn = !!m.tb; if (m.sp && !p.spinT && p.alive) { p.hopT = HOP_TIME; Sound.thud(); } p.spinT = m.sp ? 1 : 0; p.skidT = m.sk ? 1 : 0; p.inv = m.iv ? 1 : 0; p.score = +m.sc || 0;
 }
 function onRemoteEvent(m) {
   const R = S.race; if (!R || !R.active) return;
@@ -957,6 +967,7 @@ function updateMe(dt, t) {
   if (p.inv > 0) p.inv -= dt;
   if (p.shake > 0) p.shake -= dt;
   if (p.smokeT > 0) p.smokeT -= dt;
+  if (p.hopT > 0) p.hopT -= dt;
   // --- movimento ---
   const tvx = ix * 270 * mul, tvy = iy * 230 * mul;
   p.vx = lerp(p.vx, tvx, Math.min(1, dt * 9)); p.vy = lerp(p.vy, tvy, Math.min(1, dt * 9));
@@ -1022,7 +1033,7 @@ function updateMe(dt, t) {
     const sy = REF - (d.z0 + 780 * (t - d.t0) - D);
     if (Math.abs(sy - p.y) < 70 && overlap(p.x, p.y, hw, hh, d.x, sy, 46, 46)) {
       d.hit = true;
-      if (hurt(p, 1)) { p.spinT = 1.2; p.vx = (p.x < d.x ? -1 : 1) * 420; p.slowT = 1.2; explosion(p.x, p.y, false); floatText(p.x, p.y - 44, 'SPINTO FUORI!', '#ff7fc0', 20); }
+      if (hurt(p, 1)) { p.spinT = 1.2; p.vx = (p.x < d.x ? -1 : 1) * 420; p.slowT = 1.2; spinHop(p, 'WHEEEE!'); floatText(p.x, p.y - 30, 'SPINTO FUORI!', '#ff7fc0', 18); }
     }
   }
   // --- polizia ---
@@ -1041,6 +1052,7 @@ function updateWorld(dt, t) {
     if (p.id === S.myId) continue;
     p.x = lerp(p.x, p.tx, Math.min(1, dt * 12)); p.y = lerp(p.y, p.ty, Math.min(1, dt * 12));
     if (p.spinT > 0) p.rot += 14 * dt;
+    if (p.hopT > 0) p.hopT -= dt;
     if (p.alive && p.turboOn) spawnP({ x: p.x, y: p.y + 40, vy: 60, life: 0.3, max: 0.3, size: 5, color: '#ffb020' });
   }
   R.puddles = R.puddles.filter(pu => REF - (pu.z - D) < H + 80 && t - pu.t0 < 20);
@@ -1163,7 +1175,11 @@ function drawPolice(c, t) {
 function drawPlayer(c, p, t, isMe) {
   if (!p.alive) return;
   const d = CARS[p.car], now = performance.now();
-  c.save(); c.translate(p.x, p.y);
+  const hop = p.hopT > 0 ? Math.sin(Math.PI * clamp(1 - p.hopT / HOP_TIME, 0, 1)) : 0;   // 0..1..0
+  if (hop > 0) {                                                       // ombra che resta a terra
+    c.save(); c.fillStyle = 'rgba(0,0,0,.35)'; c.beginPath(); c.ellipse(p.x, p.y + 6, d.w * 0.55 * (1 - hop * 0.2), d.h * 0.4 * (1 - hop * 0.2), 0, 0, 7); c.fill(); c.restore();
+  }
+  c.save(); c.translate(p.x, p.y - hop * 26); c.scale(1 + hop * 0.28, 1 + hop * 0.28);
   if (p.inv > 0 && Math.floor(now / 80) % 2) c.globalAlpha = 0.4;
   c.rotate(p.rot);
   if (p.turboOn) { // fiamme del turbo
