@@ -1501,6 +1501,13 @@ $('btn-diag').addEventListener('click', runDiagnostics);
 
 /* Avvio: ripristina nick/auto, costruisce chat, legge ?r=CODICE dall'indirizzo */
 (function init() {
+  /* Controllo versione: se index.html e game.js non sono della stessa versione, avvisa */
+  const GAME_VERSION = '5';
+  try {
+    const meta = document.querySelector('meta[name="sc-version"]');
+    $('ver').textContent = 'Versione ' + GAME_VERSION;
+    if (!meta || meta.content !== GAME_VERSION) setMsg('menu-msg', 'Attenzione: i file del gioco non sono tutti aggiornati. Carica su GitHub game.js, index.html e style.css dello stesso invio e ricarica la pagina.');
+  } catch (e) { /* ignora */ }
   S.nick = cleanNick(safeStore('sc_nick') || ''); if (safeStore('sc_nick')) $('nick').value = S.nick;
   const car = safeStore('sc_car'); if (CARS[car]) S.car = car;
   buildCarPicker();
